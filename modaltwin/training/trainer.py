@@ -46,8 +46,11 @@ class Trainer:
             out = self.model(batch, drop_mask=drop)
             loss, comps = elbo_loss(out, batch, self.cfg)
             if train:
+                if not torch.isfinite(loss):
+                    continue          # skip batches with NaN/inf loss
                 self.opt.zero_grad()
                 loss.backward()
+                torch.nn.utils.clip_grad_norm_(self.model.parameters(), max_norm=1.0)
                 self.opt.step()
             bs = batch["ehr"].shape[0]
             n += bs

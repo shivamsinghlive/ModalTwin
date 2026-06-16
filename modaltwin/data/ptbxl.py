@@ -39,6 +39,15 @@ from .base import MultimodalDataset
 
 
 # ----------------------------------------------------------------- EHR features
+def _safe_float(val, default: float) -> float:
+    """Convert to float, falling back to default if None, NaN, or inf."""
+    try:
+        v = float(val)
+        return v if np.isfinite(v) else default
+    except (TypeError, ValueError):
+        return default
+
+
 def _build_ehr_features(row: pd.Series) -> np.ndarray:
     """Encode a PTB-XL metadata row as a fixed-dim float vector (ehr_dim=16).
 
@@ -49,11 +58,11 @@ def _build_ehr_features(row: pd.Series) -> np.ndarray:
         3   : weight / 150
         4-15: 12 SCP super-class one-hots (NORM,MI,STTC,CD,HYP + 7 sub-class groups)
     """
-    age = float(row.get("age", 50) or 50) / 100.0
+    age    = _safe_float(row.get("age"), 50.0) / 100.0
     sex_raw = row.get("sex", None)
-    sex = 0.0 if sex_raw == 0 else (1.0 if sex_raw == 1 else 0.5)
-    height = float(row.get("height", 170) or 170) / 200.0
-    weight = float(row.get("weight", 70) or 70) / 150.0
+    sex    = 0.0 if sex_raw == 0 else (1.0 if sex_raw == 1 else 0.5)
+    height = _safe_float(row.get("height"), 170.0) / 200.0
+    weight = _safe_float(row.get("weight"), 70.0) / 150.0
 
     # Parse SCP codes dict string (stored as Python literal in CSV)
     try:

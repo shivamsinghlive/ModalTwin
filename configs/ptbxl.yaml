@@ -23,7 +23,7 @@ model:
 train:
   epochs: 30
   batch_size: 64
-  lr: 5.0e-4
+  lr: 1.0e-4
   kl_weight: 0.5
   free_bits: 0.3
   modality_dropout: 0.3        # lower: only ehr/ts present so less scope to drop
