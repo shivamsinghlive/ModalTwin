@@ -1,0 +1,39 @@
+# ModalTwin config for PTB-XL (EHR + 12-lead ECG, no imaging).
+# EHR mask=True, TS mask=True, IMG mask=False for every patient.
+
+seed: 0
+device: cpu
+
+data:
+  source: ptbxl
+  ptbxl_root: data/raw/ptbxl/ptb-xl-a-large-publicly-available-electrocardiography-dataset-1.0.1
+  # max_patients: 2000          # uncomment to cap for fast iteration
+  ehr_dim: 16                   # fixed by _build_ehr_features()
+  ts_channels: 12               # 12-lead ECG
+  ts_len: 1000                  # 10 s @ 100 Hz
+  img_channels: 1
+  img_size: 32
+
+model:
+  z_dim: 32
+  hidden: 256
+  use_label_head: true
+  n_classes: 2
+
+train:
+  epochs: 30
+  batch_size: 64
+  lr: 5.0e-4
+  kl_weight: 0.5
+  free_bits: 0.3
+  modality_dropout: 0.3        # lower: only ehr/ts present so less scope to drop
+  recon_weights:
+    ehr: 2.0                   # upweight EHR (small dim, easy to overfit ts)
+    ts: 1.0
+    img: 0.0                   # img always absent -> no reconstruction contribution
+    label: 1.0
+  log_every: 5
+  ckpt_path: checkpoints/modaltwin_ptbxl.pt
+
+eval:
+  n_generate: 500

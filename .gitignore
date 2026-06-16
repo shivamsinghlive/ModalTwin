@@ -1,0 +1,43 @@
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.Python
+*.egg-info/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Jupyter
+.ipynb_checkpoints/
+
+# Model checkpoints
+checkpoints/
+*.pt
+*.pth
+
+# Generated outputs (twins, preview images)
+samples/
+data/generated/
+
+# ALL datasets -- never push raw data
+data/raw/
+*.npz
+*.csv
+*.zip
+*.hea
+*.dat
+
+# Kaggle credentials -- NEVER commit this
+kaggle.json
+
+# Results (large; share separately if needed)
+# comment out this line if you want to push reports
+results/
+
+# OS
+.DS_Store
+Thumbs.db

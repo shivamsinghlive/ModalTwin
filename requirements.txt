@@ -1,0 +1,13 @@
+# Core
+torch>=2.0
+numpy>=1.23
+pyyaml>=6.0
+scikit-learn>=1.2
+
+# Eval / plotting (optional but used by some scripts)
+matplotlib>=3.6
+
+# Real-data loaders (optional, only needed for Kaggle / PhysioNet datasets)
+# wfdb>=4.1        # for reading ECG / waveform signals (PTB-XL)
+# pandas>=1.5      # for structured EHR / metadata tables
+# pillow>=9.0      # for chest X-ray images
