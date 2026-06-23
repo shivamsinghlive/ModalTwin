@@ -1,4 +1,4 @@
-"""Minimal training loop. CPU-friendly, no external deps beyond torch."""
+"""Training loop with beta-VAE annealing and cosine LR scheduling."""
 
 from __future__ import annotations
 
@@ -36,18 +36,35 @@ class Trainer:
         )
         self.opt = torch.optim.Adam(model.parameters(), lr=cfg["lr"])
 
-    def _run_epoch(self, loader, train: bool):
+        # Cosine LR annealing (optional)
+        schedule = cfg.get("lr_schedule", "none")
+        if schedule == "cosine":
+            self.scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(
+                self.opt, T_max=cfg["epochs"], eta_min=cfg["lr"] * 0.01
+            )
+        else:
+            self.scheduler = None
+
+    def _get_beta(self, epoch: int) -> float:
+        """Linear beta-VAE annealing from 0 → kl_weight over beta_anneal_epochs."""
+        anneal = self.cfg.get("beta_anneal_epochs", 0)
+        if anneal <= 0:
+            return self.cfg["kl_weight"]
+        return min(epoch / anneal, 1.0) * self.cfg["kl_weight"]
+
+    def _run_epoch(self, loader, train: bool, epoch: int = 0):
         self.model.train(train)
         agg, n = {}, 0
+        beta = self._get_beta(epoch) if train else self.cfg["kl_weight"]
         torch.set_grad_enabled(train)
         for batch in loader:
             batch = _to_device(batch, self.device)
             drop = sample_drop_mask(batch["mask"], self.cfg["modality_dropout"]) if train else None
             out = self.model(batch, drop_mask=drop)
-            loss, comps = elbo_loss(out, batch, self.cfg)
+            loss, comps = elbo_loss(out, batch, self.cfg, beta=beta)
             if train:
                 if not torch.isfinite(loss):
-                    continue          # skip batches with NaN/inf loss
+                    continue
                 self.opt.zero_grad()
                 loss.backward()
                 torch.nn.utils.clip_grad_norm_(self.model.parameters(), max_norm=1.0)
@@ -61,15 +78,20 @@ class Trainer:
 
     def fit(self, reporter=None):
         for epoch in range(1, self.cfg["epochs"] + 1):
-            tr = self._run_epoch(self.train_loader, train=True)
-            va = self._run_epoch(self.val_loader, train=False)
+            tr = self._run_epoch(self.train_loader, train=True, epoch=epoch)
+            va = self._run_epoch(self.val_loader, train=False, epoch=epoch)
+            if self.scheduler is not None:
+                self.scheduler.step()
             if reporter:
                 reporter.log_epoch(epoch, tr, va)
             if epoch % self.cfg["log_every"] == 0:
                 print(
-                    f"epoch {epoch:3d} | train total {tr['total']:.4f} "
-                    f"(ehr {tr['ehr']:.3f} ts {tr['ts']:.3f} img {tr['img']:.3f} kl {tr['kl']:.3f}) "
-                    f"| val total {va['total']:.4f}"
+                    f"epoch {epoch:3d} | β={tr.get('beta', self.cfg['kl_weight']):.3f} "
+                    f"| train {tr['total']:.4f} "
+                    f"(ehr {tr['ehr']:.3f} ts {tr['ts']:.3f} "
+                    f"img {tr['img']:.3f} kl {tr['kl']:.3f} "
+                    f"cons {tr.get('consistency', 0):.3f}) "
+                    f"| val {va['total']:.4f}"
                 )
         self.save(self.cfg["ckpt_path"])
         return self

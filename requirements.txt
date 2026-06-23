@@ -1,13 +1,14 @@
 # Core
 torch>=2.0
+torchvision>=0.15      # ResNet-18 image encoder backbone
 numpy>=1.23
 pyyaml>=6.0
 scikit-learn>=1.2
 
-# Eval / plotting (optional but used by some scripts)
+# Eval / plotting
 matplotlib>=3.6
 
-# Real-data loaders (optional, only needed for Kaggle / PhysioNet datasets)
-# wfdb>=4.1        # for reading ECG / waveform signals (PTB-XL)
-# pandas>=1.5      # for structured EHR / metadata tables
-# pillow>=9.0      # for chest X-ray images
+# Real-data loaders (uncomment when using the corresponding dataset)
+# wfdb>=4.1            # PTB-XL ECG waveforms (physionet format)
+# pandas>=1.5          # PTB-XL metadata CSV, MIMIC-IV tables
+# pillow>=9.0          # chest X-ray images (MIMIC-CXR, NIH ChestX-ray14)

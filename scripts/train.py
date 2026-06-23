@@ -2,13 +2,13 @@
 
 Every run automatically creates:
     results/<source>_<timestamp>/
-        config.yaml        the config used
-        training_log.csv   epoch-by-epoch losses
-        metrics.json       consistency + TSTR scores
-        report.md          human-readable summary
+        config.yaml          the config used
+        training_log.csv     epoch-by-epoch losses (incl. consistency + beta)
+        metrics.json         all evaluation scores
+        report.md            human-readable summary
     data/generated/<source>_<timestamp>/
-        twins.npz          generated digital twins
-        synthetic_data.npz (synthetic runs only) the training data itself
+        twins.npz            generated digital twins
+        synthetic_data.npz   (synthetic runs only) training data
 
 Usage:
     python scripts/train.py --config configs/default.yaml
@@ -26,21 +26,31 @@ import torch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from modaltwin.data.ptbxl import make_ptbxl
 from modaltwin.data.synthetic import make_synthetic
 from modaltwin.eval.consistency import cross_modal_consistency
+from modaltwin.eval.dtw import dtw_score
+from modaltwin.eval.imputation import imputation_score
+from modaltwin.eval.latent_alignment import latent_alignment_score
+from modaltwin.eval.mmd import mmd_score
+from modaltwin.eval.privacy import membership_inference_score
 from modaltwin.eval.tstr import tstr_score
 from modaltwin.models.modaltwin import ModalTwin
 from modaltwin.training.trainer import Trainer
 from modaltwin.utils import load_config, set_seed
 from modaltwin.utils.reporter import RunReporter
 
+N_TWINS = 2000
+
+
+def _load_ptbxl(cfg, seed):
+    from modaltwin.data.ptbxl import make_ptbxl
+    return make_ptbxl(cfg, seed=seed)
+
+
 LOADERS = {
     "synthetic": lambda cfg, seed: make_synthetic(cfg, seed=seed),
-    "ptbxl":     lambda cfg, seed: make_ptbxl(cfg, seed=seed),
+    "ptbxl":     _load_ptbxl,
 }
-
-N_TWINS = 2000   # number of twins to generate and save after training
 
 
 def main():
@@ -55,7 +65,9 @@ def main():
 
     source = cfg["data"]["source"]
     if source not in LOADERS:
-        raise NotImplementedError(f"data.source='{source}' not implemented. Available: {list(LOADERS.keys())}")
+        raise NotImplementedError(
+            f"data.source='{source}' not implemented. Available: {list(LOADERS.keys())}"
+        )
 
     reporter = RunReporter(cfg, args.config)
 
@@ -63,22 +75,21 @@ def main():
     train_ds, val_ds = LOADERS[source](cfg["data"], cfg["seed"])
     print(f"train={len(train_ds)}  val={len(val_ds)}")
 
-    # save synthetic training data to disk so it can be inspected / reused
     if source == "synthetic":
         from modaltwin.data.base import collate
         batch = collate(train_ds.samples + val_ds.samples)
         np.savez_compressed(
             reporter.synthetic_data_path(),
-            ehr   = batch["ehr"].numpy(),
-            ts    = batch["ts"].numpy(),
-            img   = batch["img"].numpy(),
-            label = batch["label"].numpy(),
-            z_true= batch["z_true"].numpy() if "z_true" in batch else np.array([]),
+            ehr    = batch["ehr"].numpy(),
+            ts     = batch["ts"].numpy(),
+            img    = batch["img"].numpy(),
+            label  = batch["label"].numpy(),
+            z_true = batch["z_true"].numpy() if "z_true" in batch else np.array([]),
             mask_ehr = batch["mask"]["ehr"].numpy(),
             mask_ts  = batch["mask"]["ts"].numpy(),
             mask_img = batch["mask"]["img"].numpy(),
         )
-        print(f"Synthetic training data saved -> {reporter.synthetic_data_path()}")
+        print(f"Synthetic training data -> {reporter.synthetic_data_path()}")
 
     # ----------------------------------------------------------------- model
     model = ModalTwin(cfg["data"], cfg["model"])
@@ -89,16 +100,60 @@ def main():
     reporter.save_training_log()
 
     # ------------------------------------------------------------------ eval
+    metrics: dict = {}
+
     print("\n=== Cross-modal consistency ===")
     cons = cross_modal_consistency(model, n=cfg["eval"]["n_generate"], device=device)
-    print(f"coherent={cons['coherent']:.3f}  shuffled={cons['shuffled']:.3f}  gap={cons['gap']:.3f}")
+    metrics["consistency"] = cons
+    print(f"  coherent={cons['coherent']:.4f}  shuffled={cons['shuffled']:.4f}  gap={cons['gap']:.4f}")
 
-    print("\n=== TSTR downstream utility (feature=ehr) ===")
-    tstr = tstr_score(model, train_ds, val_ds, feature="ehr", device=device)
-    for k, v in tstr.items():
-        print(f"  {k:12s}: {v:.3f}")
+    print("\n=== TSTR downstream utility (EHR feature) ===")
+    tstr_ehr = tstr_score(model, train_ds, val_ds, feature="ehr", device=device)
+    metrics["tstr_ehr"] = tstr_ehr
+    for k, v in tstr_ehr.items():
+        print(f"  {k:14s}: {v:.4f}")
 
-    reporter.save_metrics(cons, tstr)
+    print("\n=== TSTR downstream utility (TS feature) ===")
+    tstr_ts = tstr_score(model, train_ds, val_ds, feature="ts", device=device)
+    metrics["tstr_ts"] = tstr_ts
+    for k, v in tstr_ts.items():
+        print(f"  {k:14s}: {v:.4f}")
+
+    print("\n=== Per-modality fidelity (DTW + MMD) ===")
+    twins_for_eval = model.generate(min(500, cfg["eval"]["n_generate"]), device=device)
+    real_ts  = np.stack([val_ds[i]["ts"].numpy()  for i in range(len(val_ds))])
+    real_ehr = np.stack([val_ds[i]["ehr"].numpy() for i in range(len(val_ds))])
+    fake_ts  = twins_for_eval["ts"].cpu().numpy()
+    fake_ehr = twins_for_eval["ehr"].cpu().numpy()
+
+    dtw = dtw_score(real_ts, fake_ts, n_pairs=200)
+    mmd = mmd_score(real_ehr, fake_ehr)
+    metrics["dtw"] = dtw
+    metrics["mmd"] = mmd
+    print(f"  DTW (TS)  : {dtw:.6f}  (lower = fake TS closer to real)")
+    print(f"  MMD² (EHR): {mmd:.6f}  (lower = distributions more similar)")
+
+    print("\n=== Missing modality imputation quality (E4) ===")
+    impute = imputation_score(model, val_ds, device=device)
+    metrics["imputation"] = impute
+    for m, v in impute.items():
+        print(f"  held-out {m}: MSE = {v:.6f}")
+
+    if source == "synthetic":
+        print("\n=== Latent alignment (z vs z_true) ===")
+        la = latent_alignment_score(model, val_ds, device=device)
+        metrics["latent_align"] = la
+        if la:
+            print(f"  mean R²={la['mean_r2']:.4f}  max R²={la['max_r2']:.4f}")
+        else:
+            print("  (z_true not available — skipped)")
+
+    print("\n=== Privacy audit — membership inference (E5) ===")
+    privacy = membership_inference_score(model, train_ds, val_ds, cfg["train"], device=device)
+    metrics["privacy"] = privacy
+    print(f"  {privacy['interpretation']}")
+
+    reporter.save_metrics(metrics)
 
     # ---------------------------------------------------------- save twins
     print(f"\nGenerating {args.n_twins} digital twins ...")
@@ -113,7 +168,7 @@ def main():
     )
     print(f"Twins saved -> {reporter.twins_path()}")
 
-    reporter.save_report(cons, tstr, args.n_twins)
+    reporter.save_report(metrics, args.n_twins)
     print(f"\nDone. All outputs in: results/{reporter.run_name}/")
 
 

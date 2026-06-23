@@ -48,20 +48,22 @@ class ModalTwin(nn.Module):
             self.label_decoder = LabelDecoder(z, model_cfg["n_classes"], h)
 
     # ------------------------------------------------------------------ encode
+    def _modal_posteriors(self, batch: dict) -> tuple[dict, dict]:
+        """Run each encoder independently. Returns (modal_mu, modal_logvar) dicts."""
+        modal_mu, modal_logvar = {}, {}
+        for m in MODALITIES:
+            modal_mu[m], modal_logvar[m] = self.encoders[m](batch[m])
+        return modal_mu, modal_logvar
+
     def encode(self, batch: dict, encode_mask: dict[str, torch.Tensor]):
         """Aggregate experts over the modalities flagged True in `encode_mask`.
 
         encode_mask[m] : bool tensor [B]. Returns (mu, logvar), each [B, z].
         """
-        mus, logvars, present = [], [], []
-        for m in MODALITIES:
-            mu, logvar = self.encoders[m](batch[m])
-            mus.append(mu)
-            logvars.append(logvar)
-            present.append(encode_mask[m].float())
-        mus = torch.stack(mus, dim=0)            # [M, B, z]
-        logvars = torch.stack(logvars, dim=0)    # [M, B, z]
-        present = torch.stack(present, dim=0)    # [M, B]
+        modal_mu, modal_logvar = self._modal_posteriors(batch)
+        mus = torch.stack([modal_mu[m] for m in MODALITIES], dim=0)       # [M, B, z]
+        logvars = torch.stack([modal_logvar[m] for m in MODALITIES], dim=0)
+        present = torch.stack([encode_mask[m].float() for m in MODALITIES], dim=0)
         return product_of_experts(mus, logvars, present)
 
     @staticmethod
@@ -83,6 +85,9 @@ class ModalTwin(nn.Module):
         `drop_mask[m]` True means modality m is REMOVED from the encoding subset
         for this step (even if present), forcing the model to reconstruct it from
         the other modalities -> cross-modal imputation training.
+
+        Returns `modal_mu`: per-modality encoder means (before PoE), used by the
+        contrastive consistency loss to enforce cross-modal agreement.
         """
         present = batch["mask"]
         if drop_mask is None:
@@ -90,10 +95,22 @@ class ModalTwin(nn.Module):
         else:
             encode_mask = {m: present[m] & ~drop_mask[m] for m in MODALITIES}
 
-        mu, logvar = self.encode(batch, encode_mask)
+        # Encode each modality independently (always, regardless of mask).
+        # Reuses the same helper as encode() — no duplicate encoder calls.
+        modal_mu, modal_logvar = self._modal_posteriors(batch)
+
+        # PoE aggregation over the encode_mask subset -> shared patient posterior
+        mus = torch.stack([modal_mu[m] for m in MODALITIES], dim=0)
+        logvars = torch.stack([modal_logvar[m] for m in MODALITIES], dim=0)
+        flags = torch.stack([encode_mask[m].float() for m in MODALITIES], dim=0)
+        mu, logvar = product_of_experts(mus, logvars, flags)
+
         z = self.reparameterize(mu, logvar)
         recon = self.decode(z)
-        return {"mu": mu, "logvar": logvar, "z": z, "recon": recon, "encode_mask": encode_mask}
+        return {
+            "mu": mu, "logvar": logvar, "z": z, "recon": recon,
+            "encode_mask": encode_mask, "modal_mu": modal_mu,
+        }
 
     # -------------------------------------------------------------- generation
     @torch.no_grad()

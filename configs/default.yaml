@@ -5,15 +5,14 @@ seed: 0
 device: cpu
 
 data:
-  source: synthetic        # synthetic | ptbxl | chestxray | mimic (loaders for real data are stubs for now)
+  source: synthetic        # synthetic | ptbxl | mimic
   n_patients: 2000
-  latent_factors: 8        # dimensionality of the TRUE shared factor `s` (synthetic only)
+  latent_factors: 8        # dimensionality of the TRUE shared factor s (synthetic only)
   ehr_dim: 32
   ts_channels: 1
   ts_len: 128
   img_channels: 1
   img_size: 32
-  # Per-modality probability that a patient HAS that modality (partial observability).
   present_prob:
     ehr: 0.8
     ts: 0.7
@@ -23,17 +22,21 @@ data:
 model:
   z_dim: 16
   hidden: 128
-  use_label_head: true     # decode p(y|z) so prior-sampled twins are labelled (enables unconditional TSTR)
+  use_label_head: true
   n_classes: 2
 
 train:
   epochs: 20
   batch_size: 128
   lr: 1.0e-3
-  kl_weight: 0.5           # beta in beta-VAE
-  free_bits: 0.3           # nats reserved per latent dim (prevents posterior collapse)
-  modality_dropout: 0.5    # prob of dropping each present modality from the ENCODING subset (forces cross-modal imputation)
-  recon_weights:           # relative weighting of each reconstruction term
+  lr_schedule: cosine          # cosine | none
+  kl_weight: 1.0               # final beta (reached after annealing)
+  beta_anneal_epochs: 5        # anneal beta 0 → kl_weight over first N epochs
+  free_bits: 0.3               # nats reserved per latent dim (prevents posterior collapse)
+  modality_dropout: 0.5        # prob of dropping each present modality from encoder
+  consistency_weight: 0.1      # lambda for InfoNCE cross-modal consistency loss
+  temperature: 0.07            # InfoNCE softmax temperature
+  recon_weights:
     ehr: 1.0
     ts: 1.0
     img: 1.0
@@ -42,4 +45,4 @@ train:
   ckpt_path: checkpoints/modaltwin.pt
 
 eval:
-  n_generate: 1000         # number of twins to sample for evaluation
+  n_generate: 1000
