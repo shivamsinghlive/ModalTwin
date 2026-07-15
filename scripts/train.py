@@ -47,9 +47,15 @@ def _load_ptbxl(cfg, seed):
     return make_ptbxl(cfg, seed=seed)
 
 
+def _load_symile(cfg, seed):
+    from modaltwin.data.symile import make_symile
+    return make_symile(cfg, seed=seed)
+
+
 LOADERS = {
     "synthetic": lambda cfg, seed: make_synthetic(cfg, seed=seed),
     "ptbxl":     _load_ptbxl,
+    "symile":    _load_symile,
 }
 
 

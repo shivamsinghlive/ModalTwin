@@ -1,0 +1,57 @@
+# ModalTwin — Symile-MIMIC configuration
+#
+# Data: Symile-MIMIC tri-modal clinical dataset
+#   CXR:  3-channel, 320×320 (resized to img_resize for CPU runs)
+#   ECG:  12-lead, 5000 timesteps at 500 Hz (subsampled to ts_len for CPU)
+#   Labs: 50 percentile values + 50 missingness flags = 100-dim EHR
+#
+# CPU-friendly defaults (img_resize=64, ts_subsample=10 → ts_len=500).
+# For a GPU run set img_resize: 128 and ts_subsample: 5 (ts_len=1000).
+
+seed: 0
+device: cpu
+
+data:
+  source: symile
+  data_dir: /Users/shivam/Documents/Research Papers Masters/Modal Twin/data/symile-mimic-a-multimodal-clinical-dataset-of-chest-x-rays-electrocardiograms-and-blood-labs-from-mimic-iv-1.0.0
+
+  # ECG: subsample from 5000 → 500 steps (10x, equivalent to 50 Hz)
+  ts_subsample: 10
+  ts_len: 500          # must equal 5000 // ts_subsample
+  ts_channels: 12
+
+  # CXR: bilinear resize from 320 → 64 (fast CPU run)
+  img_resize: 64
+  img_channels: 3
+  img_size: 64         # must match img_resize
+
+  # EHR = 50 percentile values + 50 missingness flags
+  ehr_dim: 100
+
+model:
+  z_dim: 32            # larger latent than synthetic (real data, more structure)
+  hidden: 256
+  use_label_head: true
+  n_classes: 2
+
+train:
+  epochs: 20
+  batch_size: 64
+  lr: 5.0e-4
+  lr_schedule: cosine
+  kl_weight: 1.0
+  beta_anneal_epochs: 5
+  free_bits: 0.5        # slightly higher free-bits for more complex real data
+  modality_dropout: 0.4
+  consistency_weight: 0.1
+  temperature: 0.07
+  recon_weights:
+    ehr: 1.0
+    ts: 1.0
+    img: 1.0
+    label: 1.0
+  log_every: 1
+  ckpt_path: checkpoints/modaltwin_symile.pt
+
+eval:
+  n_generate: 500
