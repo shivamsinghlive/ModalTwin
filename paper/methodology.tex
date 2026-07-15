@@ -1,0 +1,394 @@
+% ============================================================
+%  ModalTwin — §4 Methodology  (complete, camera-ready draft)
+%  Derived directly from implemented code — every equation is live.
+%  \input{methodology} from main.tex
+% ============================================================
+
+% ─────────────────────────────────────────────────────────────
+\section{Methodology}
+\label{sec:method}
+% ─────────────────────────────────────────────────────────────
+
+% ── 4.1 ──────────────────────────────────────────────────────
+\subsection{Problem Formulation}
+\label{sec:formulation}
+
+Let $\mathcal{M} = \{e, s, v\}$ denote the three clinical modalities: structured
+laboratory and demographic records (EHR, $e$), 12-lead
+electrocardiogram (ECG, $s$), and chest radiograph (CXR, $v$).
+For patient $i$ we observe a \emph{partial} multimodal record
+$\mathcal{X}^{(i)} = \bigl\{x_m^{(i)} \mid m \in \mathcal{M}_i^{\text{obs}}\bigr\}$,
+where $\mathcal{M}_i^{\text{obs}} \subseteq \mathcal{M}$ is the set of available
+modalities.  Presence is encoded by binary masks $\mathbf{a}^{(i)} \in \{0,1\}^3$.
+
+We seek a generative model with parameters $(\phi, \theta)$ that simultaneously
+satisfies three properties:
+\begin{enumerate}[leftmargin=*, topsep=1pt, itemsep=0pt]
+  \item \textbf{Joint decodability:} all three modalities are decoded from a
+        \emph{single} shared patient latent $\mathbf{z} \in \mathbb{R}^d$,
+        guaranteeing cross-modal consistency by construction.
+  \item \textbf{Partial-observability:} inference of the posterior $q_\phi(\mathbf{z}
+        \mid \mathcal{X}^{\text{obs}})$ requires only the available subset.
+  \item \textbf{Unconditional generation:} sampling $\mathbf{z} \sim
+        \mathcal{N}(\mathbf{0}, \mathbf{I})$ and decoding yields a complete synthetic
+        patient (digital twin) with no real-patient seed.
+\end{enumerate}
+
+We call any triplet
+$(\hat{x}_e, \hat{x}_s, \hat{x}_v) = \bigl(\Dec_e(\mathbf{z}),\,
+\Dec_s(\mathbf{z}),\, \Dec_v(\mathbf{z})\bigr)$
+decoded from a single $\mathbf{z}$ a \textbf{digital twin}.
+
+% ── 4.2 ──────────────────────────────────────────────────────
+\subsection{Architecture}
+\label{sec:arch}
+
+ModalTwin is a \textbf{Product-of-Experts Variational Autoencoder}
+(PoE-VAE)~\cite{wu2018multimodal} with modality-specific inductive biases
+for tabular, temporal, and imaging data.  Figure~\ref{fig:arch} shows the
+overall structure.
+
+\subsubsection{Modality Encoders}
+Each encoder $q_{\phi_m}(\mathbf{z} \mid x_m)$ maps its modality to a diagonal
+Gaussian $\mathcal{N}(\boldsymbol{\mu}_m, \text{diag}(\boldsymbol{\sigma}_m^2))$.
+
+\paragraph{EHR encoder.}
+Laboratory values from Symile-MIMIC are represented as a
+100-dimensional concatenation of 50 lab-value percentiles $\in [0,1]$ and
+50 binary missingness indicators.
+The encoder is a three-layer MLP with LayerNorm before every ReLU activation
+to handle the heterogeneous scale of clinical lab measurements:
+\begin{align}
+  \mathbf{h}_1 &= \text{ReLU}(\text{LN}(\mathbf{W}_1 \mathbf{x}_e + \mathbf{b}_1)),
+  \quad \mathbf{h}_1 \in \mathbb{R}^h, \notag\\
+  \mathbf{h}_2 &= \text{ReLU}(\text{LN}(\mathbf{W}_2 \mathbf{h}_1 + \mathbf{b}_2)),
+  \quad \mathbf{h}_2 \in \mathbb{R}^h, \notag\\
+  \mathbf{h}_3 &= \text{ReLU}(\mathbf{W}_3 \mathbf{h}_2 + \mathbf{b}_3),
+  \quad \mathbf{h}_3 \in \mathbb{R}^{h/2}, \notag\\
+  [\boldsymbol{\mu}_e, \log\boldsymbol{\sigma}^2_e]
+  &= \mathbf{W}_4 \mathbf{h}_3 \in \mathbb{R}^{2d}.
+\end{align}
+
+\paragraph{ECG encoder (TCN).}
+The 12-lead ECG $\mathbf{x}_s \in \mathbb{R}^{12 \times T}$ (where $T = 500$
+after 10$\times$ temporal subsampling of the raw 5\,000-sample recording)
+is encoded by a Temporal Convolutional Network (TCN)~\cite{bai2018empirical}.
+An input-projection Conv1d lifts the 12 leads to $h$ channels, followed by
+four stacked dilated causal convolutional blocks with dilations
+$\mathcal{D} = \{1, 2, 4, 8\}$.  Each block is:
+\begin{equation}
+  \text{TCN}(\mathbf{x};\, d) = \mathbf{x}
+    + \text{BN}\!\left(\text{ReLU}\!\left(
+        \text{Conv1d}^{(d)}(\mathbf{x})\bigl[\,:\!T\bigr]
+      \right)\right),
+  \label{eq:tcnblock}
+\end{equation}
+where Conv1d$^{(d)}$ uses kernel size $k{=}3$, dilation $d$, and left-padding
+$(k{-}1)d$ to preserve causality; the trim $[\,:\!T]$ removes the acausal tail.
+The combined receptive field of the dilation stack is
+$r = (k-1)\sum_{d \in \mathcal{D}} d = 2 \times 15 = 30$ time steps.
+AdaptiveAvgPool1d(1) collapses the temporal axis to a $h$-dimensional
+representation, independent of sequence length:
+\begin{equation}
+  \mathbf{h}_s = \text{AvgPool}(\text{TCN}_8(\cdots(\text{TCN}_1(
+    \text{Proj}(\mathbf{x}_s))))), \quad
+  [\boldsymbol{\mu}_s, \log\boldsymbol{\sigma}^2_s]
+    = \mathbf{W}_s \mathbf{h}_s.
+\end{equation}
+
+\paragraph{CXR encoder (ResNet-18).}
+Chest radiographs $\mathbf{x}_v \in \mathbb{R}^{3 \times H \times H}$
+(where $H{=}64$ for CPU experiments, $H{=}320$ natively in Symile-MIMIC)
+are encoded by a ResNet-18 backbone~\cite{he2016deep}.
+For $H < 64$ the initial $7{\times}7$ stride-2 convolution is replaced by a
+$3{\times}3$ stride-1 convolution and the max-pool is replaced with an identity,
+preserving spatial resolution for small inputs.
+The final classification layer is removed; the $512$-dimensional global average
+pool output is projected to $[\boldsymbol{\mu}_v, \log\boldsymbol{\sigma}^2_v]
+\in \mathbb{R}^{2d}$ by a linear head.
+
+\subsubsection{Product-of-Experts Fusion}
+\label{sec:poe}
+
+Given per-modality Gaussian posteriors, the joint posterior over the observed
+subset is formed via the Product of Experts:
+\begin{equation}
+  q_\phi(\mathbf{z} \mid \mathcal{X}^{\text{obs}}) \;\propto\;
+    p(\mathbf{z})\;\prod_{m \in \mathcal{M}} q_{\phi_m}(\mathbf{z} \mid x_m)^{a_m}.
+  \label{eq:poe}
+\end{equation}
+For diagonal Gaussians, Eq.~\ref{eq:poe} is again Gaussian with
+precision-weighted parameters:
+\begin{align}
+  \tilde{\boldsymbol{\sigma}}^{-2} &= 1 +
+    \sum_{m \in \mathcal{M}} a_m \cdot \boldsymbol{\sigma}_m^{-2},
+  \label{eq:poe_prec} \\
+  \tilde{\boldsymbol{\mu}} &= \tilde{\boldsymbol{\sigma}}^{2} \cdot
+    \sum_{m \in \mathcal{M}} a_m \cdot \boldsymbol{\sigma}_m^{-2}
+    \odot \boldsymbol{\mu}_m.
+  \label{eq:poe_mu}
+\end{align}
+The constant $+1$ in Eq.~\ref{eq:poe_prec} represents the standard-normal
+prior expert $\mathcal{N}(\mathbf{0}, \mathbf{I})$, ensuring a well-defined
+posterior even when all modalities are absent (pure prior sampling, enabling
+unconditional generation).  Missing modalities contribute zero precision via
+$a_m {=} 0$.
+
+A latent sample is drawn via the reparameterisation trick:
+$\mathbf{z} = \tilde{\boldsymbol{\mu}} +
+\tilde{\boldsymbol{\sigma}} \odot \boldsymbol{\varepsilon}$,
+$\boldsymbol{\varepsilon} \sim \mathcal{N}(\mathbf{0}, \mathbf{I})$.
+
+\subsubsection{Decoders}
+All decoders read the \emph{same} $\mathbf{z}$, making joint consistency
+an architectural invariant rather than a soft constraint.
+
+\paragraph{EHR decoder.}
+A three-layer MLP maps $\mathbf{z} \mapsto \hat{\mathbf{x}}_e \in \mathbb{R}^{100}$
+(raw output, no activation; reconstructed by MSE loss).
+
+\paragraph{ECG decoder.}
+A learnable seed sequence is produced by a linear layer followed by a reshape:
+$\mathbf{z} \mapsto \mathbb{R}^{h \times 8}$.  Linear interpolation upsamples
+this to $\mathbb{R}^{h \times T}$.  Three dilated TCN blocks (dilations 1, 2, 4)
+with the same causal structure as the encoder refine the upsampled signal.
+A final pointwise Conv1d projects to the 12 output leads:
+$\hat{\mathbf{x}}_s \in \mathbb{R}^{12 \times T}$ (MSE loss).
+
+\paragraph{CXR decoder.}
+An FC seed $\mathbf{z} \mapsto \mathbb{R}^{h \times 4 \times 4}$ is progressively
+upsampled through $n_{\text{up}} = \max(2,\,\lceil\log_2(H/4)\rceil)$ stages.
+For $H{=}64$: $n_{\text{up}}{=}4$ stages doubling spatial resolution
+($4 \to 8 \to 16 \to 32 \to 64$), each with bilinear upsampling
+followed by Conv2d + BatchNorm + ReLU.  Channel widths halve per stage with a
+floor of 16.  A final $1{\times}1$ Conv2d + Sigmoid produces
+$\hat{\mathbf{x}}_v \in [0,1]^{3 \times H \times H}$ (BCE loss).
+
+\paragraph{Label head.}
+A two-layer MLP predicts diagnosis logits $\hat{\mathbf{y}} \in \mathbb{R}^C$
+from $\mathbf{z}$, providing label supervision on the shared representation.
+
+% ── 4.3 ──────────────────────────────────────────────────────
+\subsection{Training Objective}
+\label{sec:loss}
+
+The full training loss combines four terms:
+\begin{equation}
+  \mathcal{L} = \mathcal{L}_{\text{recon}}
+              + \beta(t)\,\mathcal{L}_{\text{KL}}
+              + \lambda\,\mathcal{L}_{\text{consist}}
+              + \gamma\,\mathcal{L}_{\text{label}},
+  \label{eq:total}
+\end{equation}
+with scalar weights $\lambda{=}0.1$, $\gamma{=}1.0$, and annealed
+$\beta(t)$ described below.
+
+\subsubsection{Modality-Masked Reconstruction}
+Reconstruction is scored over every \emph{present} modality:
+\begin{equation}
+  \mathcal{L}_{\text{recon}} = \sum_{m \in \mathcal{M}}
+    w_m \cdot \frac{\sum_i a_m^{(i)} \cdot \ell_m(x_m^{(i)}, \hat{x}_m^{(i)})}
+                   {\sum_i a_m^{(i)}},
+\end{equation}
+where $\ell_e = \ell_s = \text{MSE}$ and $\ell_v = \text{BCE}$
+($w_m {=} 1.0$ for all $m$).
+
+\paragraph{Modality dropout.}
+During training, each present modality is independently excluded from the PoE
+encoder with probability $p_{\text{drop}} {=} 0.4$, subject to the constraint
+that at least one modality survives per patient:
+\begin{equation}
+  a_m^{\text{enc}} = a_m \cdot \mathbf{1}[\text{Bernoulli}(1-p_{\text{drop}})],
+  \quad
+  \text{s.t.}\;\sum_m a_m^{\text{enc}} \geq 1.
+\end{equation}
+Reconstruction is still scored against the ground truth for \emph{all} present
+modalities, so dropped modalities contribute a pure cross-modal imputation
+loss — the model must reconstruct them from the surviving experts alone.
+
+\subsubsection{KL Divergence with Free Bits}
+\label{sec:kl}
+
+The KL term regularises the joint PoE posterior toward the prior:
+\begin{equation}
+  \mathcal{L}_{\text{KL}} = \sum_{k=1}^{d}
+    \max\!\left(\delta,\;
+      \mathbb{E}\!\left[-\tfrac{1}{2}
+        \bigl(1 + \tilde{\sigma}^2_k - \tilde{\mu}_k^2 - e^{\tilde{\sigma}^2_k}\bigr)
+      \right]
+    \right),
+  \label{eq:kl}
+\end{equation}
+where the \emph{free-bits} threshold $\delta {=} 0.5$ nats reserves capacity
+for each latent dimension before applying any penalty, preventing posterior
+collapse~\cite{kingma2016improving}.
+
+$\beta$-VAE annealing~\cite{higgins2017beta} linearly ramps $\beta$ from 0 to
+its final value $\beta_{\max}{=}1.0$ over the first $E_{\text{ann}}{=}5$ epochs:
+\begin{equation}
+  \beta(t) = \min\!\left(\frac{t}{E_{\text{ann}}},\; 1\right) \cdot \beta_{\max}.
+  \label{eq:beta}
+\end{equation}
+This allows the model to first learn to reconstruct before the regulariser
+compresses the latent space.
+
+\subsubsection{Cross-Modal Consistency Loss}
+\label{sec:consistency}
+
+A key architectural observation is that all three encoders run on every forward
+pass (regardless of the PoE mask), making per-modality means
+$\boldsymbol{\mu}_m$ always available.  We leverage these pre-fusion
+representations to enforce alignment across modalities via InfoNCE
+contrastive learning~\cite{oord2018representation}.
+
+For each of the three modality pairs
+$\mathcal{P} = \{(e,s),\,(e,v),\,(s,v)\}$:
+\begin{enumerate}[leftmargin=*, topsep=1pt, itemsep=0pt]
+  \item Filter to the $N_{m_1,m_2}$ patients where both modalities are present.
+  \item Compute $\ell_2$-normalised representations:
+        $\mathbf{u}_i = \boldsymbol{\mu}_{m_1}^{(i)} / \|\boldsymbol{\mu}_{m_1}^{(i)}\|$,\;
+        $\mathbf{v}_i = \boldsymbol{\mu}_{m_2}^{(i)} / \|\boldsymbol{\mu}_{m_2}^{(i)}\|$.
+  \item Form the $N \times N$ cosine-similarity matrix
+        $S_{ij} = \mathbf{u}_i^\top \mathbf{v}_j / \tau$,\, $\tau {=} 0.07$.
+  \item Compute symmetric InfoNCE (diagonal $=$ positive pairs):
+        \begin{equation}
+          \mathcal{L}_{\text{NCE}}^{(m_1, m_2)} =
+            \frac{1}{2}\!\left[
+              \text{CE}(S,\, \mathbf{I}_N) +
+              \text{CE}(S^\top,\, \mathbf{I}_N)
+            \right],
+          \label{eq:nce}
+        \end{equation}
+        where $\text{CE}(S, \mathbf{I}_N)$ denotes row-wise cross-entropy with
+        diagonal targets.
+\end{enumerate}
+\begin{equation}
+  \mathcal{L}_{\text{consist}} = \frac{1}{|\mathcal{P}|}
+    \sum_{(m_1,m_2) \in \mathcal{P}}
+    \mathcal{L}_{\text{NCE}}^{(m_1,m_2)}.
+  \label{eq:consist}
+\end{equation}
+This loss is applied to pre-PoE representations, pulling individual modality
+spaces into alignment before fusion — an effect not achievable through the
+reconstruction loss alone, as demonstrated in our ablation study.
+
+\subsubsection{Label Auxiliary Loss}
+\begin{equation}
+  \mathcal{L}_{\text{label}} =
+    \text{CrossEntropy}(\hat{\mathbf{y}}, y),
+\end{equation}
+where $y$ is the binary CheXpert label (0 = normal, 1 = any pathology).
+This auxiliary objective regularises the shared $\mathbf{z}$ to encode
+clinically meaningful structure, improving the quality of the label head
+on generated twins and thus the validity of TSTR evaluation.
+
+\subsubsection{Optimisation}
+Training uses Adam ($\eta{=}5{\times}10^{-4}$, $\beta_1{=}0.9$,
+$\beta_2{=}0.999$) with cosine learning-rate annealing (minimum $\eta/100$)
+and gradient clipping ($\|\nabla\|_2 \leq 1.0$).
+Batches with non-finite loss are silently skipped to handle rare
+encoder degeneracies in early training.
+
+% ── 4.4 ──────────────────────────────────────────────────────
+\subsection{Digital Twin Generation and Inference}
+\label{sec:inference}
+
+ModalTwin supports three inference modes:
+
+\paragraph{Mode~A — Unconditional generation.}
+Sample $\mathbf{z} \sim \mathcal{N}(\mathbf{0}, \mathbf{I})$ and decode
+all three modalities and the label head simultaneously:
+$(\hat{x}_e, \hat{x}_s, \hat{x}_v, \hat{y}) = \text{Dec}(\mathbf{z})$.
+Produces a synthetic patient population with no real-patient seed.
+
+\paragraph{Mode~B — Conditioned generation.}
+Given a partial real record $\mathcal{X}^{\text{obs}}$, form
+$q(\mathbf{z} \mid \mathcal{X}^{\text{obs}})$ via PoE (Eq.~\ref{eq:poe}),
+sample $\mathbf{z}$, and decode all modalities.  The generated ECG and CXR
+are constrained by the patient's real laboratory profile.
+
+\paragraph{Mode~C — Missing-modality imputation.}
+Same as Mode~B but using the posterior \emph{mean} $\tilde{\boldsymbol{\mu}}$
+instead of a sample, minimising noise in the imputed output.
+Enables in-silico completion of incomplete patient records.
+
+In all three modes every decoded modality derives from the same $\mathbf{z}$,
+so cross-modal coherence is architecturally guaranteed.
+
+% ── 4.5 ──────────────────────────────────────────────────────
+\subsection{Evaluation Protocol}
+\label{sec:eval}
+
+We evaluate along five complementary axes.
+
+\paragraph{E1 — Cross-modal consistency gap.}
+Generate $N{=}1000$ twins (Mode~A).  Re-encode each generated modality
+independently via its single-modality encoder to obtain posterior means
+$\{\hat{\boldsymbol{\mu}}_m\}$.  Compute mean pairwise cosine similarity
+across the three modality pairs:
+\begin{equation}
+  \text{Coherent} = \frac{1}{|\mathcal{P}|}
+    \sum_{(m_1,m_2) \in \mathcal{P}}
+    \frac{1}{N} \sum_i
+    \frac{\hat{\boldsymbol{\mu}}_{m_1}^{(i)\top} \hat{\boldsymbol{\mu}}_{m_2}^{(i)}}
+         {\|\hat{\boldsymbol{\mu}}_{m_1}^{(i)}\|\,\|\hat{\boldsymbol{\mu}}_{m_2}^{(i)}\|}.
+\end{equation}
+Shuffle twins across modalities and compute the same metric for a
+cross-patient (incoherent) baseline $\text{Shuffled}$.
+The \textbf{gap} = Coherent $-$ Shuffled is the primary coherence score.
+
+\paragraph{E2 — Train-on-Synthetic Test-on-Real (TSTR) AUC.}
+Train a logistic regression classifier on flat EHR features from $N$ synthetic
+twins (Mode~A); evaluate on the real held-out test split.
+Three regimes: TRTR (real train/real test, the gold standard),
+TSTR (synthetic train/real test), and TSTR-impute (imputed real train/real test).
+Report AUC and gap = TRTR $-$ TSTR; lower gap indicates higher utility.
+
+\paragraph{E3 — MMD$^2$ distributional fidelity.}
+Unbiased MMD$^2$ with an RBF kernel (bandwidth by median heuristic) between
+real and synthetic EHR feature distributions~\cite{gretton2012kernel}.
+Computed on flattened tabular features; lower is better.
+
+\paragraph{E4 — Imputation MSE.}
+For each modality $m^*$, hold it out (set $a_{m^*}{=}0$), impute via
+Mode~C, and compute MSE against ground truth across validation patients
+that originally had $m^*$ present and at least one other modality available.
+
+\paragraph{E5 — Privacy AUROC.}
+An ELBO-based membership inference attack~\cite{shokri2017membership}:
+assign the ELBO score as a membership predictor and compute the AUROC over
+training (member) vs.\ validation (non-member) patients.
+AUROC $< 0.55$ indicates no significant memorisation.
+
+% ── 4.6 ──────────────────────────────────────────────────────
+\subsection{Implementation Details}
+\label{sec:impl}
+
+Table~\ref{tab:hparams} summarises all hyperparameters.
+ModalTwin has ${\sim}13.4$M parameters for the Symile-MIMIC configuration.
+The codebase is implemented in PyTorch~\cite{paszke2019pytorch} and is
+publicly available at \url{https://github.com/shivamsinghlive/ModalTwin}.
+
+\begin{table}[h]
+\centering
+\caption{ModalTwin hyperparameters (Symile-MIMIC configuration).}
+\label{tab:hparams}
+\small
+\setlength{\tabcolsep}{5pt}
+\begin{tabular}{lc|lc}
+\toprule
+\textbf{Parameter} & \textbf{Value} & \textbf{Parameter} & \textbf{Value}\\
+\midrule
+Latent dim $d$           & 32   & Batch size          & 64 \\
+Hidden size $h$           & 256  & Epochs              & 20 \\
+EHR dim                   & 100  & Optimiser           & Adam \\
+ECG channels / length     & 12 / 500 & Learning rate   & $5{\times}10^{-4}$ \\
+CXR channels / size       & 3 / 64 & LR schedule       & Cosine \\
+ResNet-18 FC dim          & 512  & Gradient clip       & 1.0 \\
+$\beta_{\max}$            & 1.0  & $E_{\text{ann}}$   & 5 epochs \\
+Free-bits $\delta$        & 0.5  & $\lambda$ (consist) & 0.1 \\
+$p_{\text{drop}}$         & 0.4  & $\gamma$ (label)    & 1.0 \\
+Temperature $\tau$        & 0.07 & Recon weights $w_m$ & 1.0 (all) \\
+\bottomrule
+\end{tabular}
+\end{table}
