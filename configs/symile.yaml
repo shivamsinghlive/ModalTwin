@@ -39,9 +39,9 @@ train:
   batch_size: 64
   lr: 5.0e-4
   lr_schedule: cosine
-  kl_weight: 1.0
-  beta_anneal_epochs: 5
-  free_bits: 0.5        # slightly higher free-bits for more complex real data
+  kl_weight: 0.5
+  beta_anneal_epochs: 10
+  free_bits: 0.1        # was 0.5 → caused KL floor=16.0 which swamped all gradients
   modality_dropout: 0.4
   consistency_weight: 0.1
   temperature: 0.07
