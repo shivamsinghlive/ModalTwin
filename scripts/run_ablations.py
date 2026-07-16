@@ -34,7 +34,6 @@ import numpy as np
 # Allow running from repo root without installing the package.
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from modaltwin.data.ptbxl import make_ptbxl
 from modaltwin.data.synthetic import make_synthetic
 from modaltwin.eval.consistency import cross_modal_consistency
 from modaltwin.eval.tstr import tstr_score
@@ -42,9 +41,21 @@ from modaltwin.models.modaltwin import ModalTwin
 from modaltwin.training.trainer import Trainer
 from modaltwin.utils import load_config, set_seed
 
+
+def _load_ptbxl(cfg, seed):
+    from modaltwin.data.ptbxl import make_ptbxl
+    return make_ptbxl(cfg, seed=seed)
+
+
+def _load_symile(cfg, seed):
+    from modaltwin.data.symile import make_symile
+    return make_symile(cfg, seed=seed)
+
+
 LOADERS = {
     "synthetic": lambda cfg, seed: make_synthetic(cfg, seed=seed),
-    "ptbxl":     lambda cfg, seed: make_ptbxl(cfg, seed=seed),
+    "ptbxl":     _load_ptbxl,
+    "symile":    _load_symile,
 }
 
 # ──────────────────────────────────────────────── inline training helper
