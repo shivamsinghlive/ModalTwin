@@ -14,7 +14,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import torch
 
 from modaltwin.data.synthetic import make_synthetic
-from modaltwin.eval.consistency import cross_modal_consistency
+from modaltwin.eval.consistency import cross_modal_consistency, cross_modal_consistency_real
+from modaltwin.eval.privacy import membership_inference_score
 from modaltwin.eval.dtw import dtw_score
 from modaltwin.eval.imputation import imputation_score
 from modaltwin.eval.latent_alignment import latent_alignment_score
@@ -72,10 +73,15 @@ def test_end_to_end():
     _, comps = elbo_loss(out, batch, cfg["train"])
     assert comps["consistency"] > 0, "consistency loss should fire when consistency_weight > 0"
 
-    # cross-modal consistency metric
+    # E1-gen: generate-reencode consistency (secondary metric)
     cons = cross_modal_consistency(model, n=200)
     assert all(k in cons for k in ("coherent", "shuffled", "gap"))
     assert all(isinstance(v, float) for v in cons.values())
+
+    # E1-real: single-modal PoE on real patients (primary metric)
+    cons_real = cross_modal_consistency_real(model, val_ds, n=50)
+    assert all(k in cons_real for k in ("coherent", "shuffled", "gap"))
+    assert all(isinstance(v, float) for v in cons_real.values())
 
     # TSTR (EHR and TS)
     res_ehr = tstr_score(model, train_ds, val_ds, feature="ehr", n_synth=200)
@@ -103,10 +109,15 @@ def test_end_to_end():
     la = latent_alignment_score(model, val_ds)
     assert "mean_r2" in la and "max_r2" in la
 
-    print("smoke OK:", cons, res_ehr)
+    # privacy E5: membership inference AUROC
+    priv = membership_inference_score(model, train_ds, val_ds, cfg["train"])
+    assert "auroc" in priv and isinstance(priv["auroc"], float)
+
+    print("smoke OK:", cons_real, res_ehr)
     print("DTW:", dtw, "  MMD:", mmd)
     print("Imputation:", imp)
     print("Latent alignment:", la)
+    print("Privacy:", priv)
 
 
 if __name__ == "__main__":

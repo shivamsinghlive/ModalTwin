@@ -11,7 +11,7 @@ For each seed the script:
     1. Loads the base config and overrides `seed`.
     2. Runs the full inline pipeline (same steps as train.py):
            make_synthetic / make_ptbxl -> ModalTwin -> Trainer.fit()
-           -> cross_modal_consistency -> tstr_score
+           -> cross_modal_consistency_real -> tstr_score
     3. Collects: consistency_gap, tstr_auc, trtr_tstr_gap.
 
 After all seeds, prints:
@@ -40,7 +40,7 @@ import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from modaltwin.data.synthetic import make_synthetic
-from modaltwin.eval.consistency import cross_modal_consistency
+from modaltwin.eval.consistency import cross_modal_consistency_real
 from modaltwin.eval.tstr import tstr_score
 from modaltwin.models.modaltwin import ModalTwin
 from modaltwin.training.trainer import Trainer
@@ -95,7 +95,7 @@ def _run_one_seed(cfg: dict) -> dict:
     model = ModalTwin(cfg["data"], cfg["model"])
     Trainer(model, train_ds, val_ds, cfg["train"], device=device).fit()
 
-    cons = cross_modal_consistency(model, n=cfg["eval"]["n_generate"], device=device)
+    cons = cross_modal_consistency_real(model, val_ds, n=cfg["eval"]["n_generate"], device=device)
     tstr = tstr_score(model, train_ds, val_ds, feature="ehr", device=device)
 
     return {
