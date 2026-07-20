@@ -29,7 +29,6 @@ import torch
 from torch.utils.data import DataLoader
 
 from ..data.base import MODALITIES, collate
-from ..training.loss import elbo_loss
 
 
 def _compute_elbo_scores(model, dataset, cfg_train: dict, device: str) -> np.ndarray:

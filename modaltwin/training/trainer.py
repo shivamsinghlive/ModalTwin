@@ -55,7 +55,7 @@ class Trainer:
     def _run_epoch(self, loader, train: bool, epoch: int = 0):
         self.model.train(train)
         agg, n = {}, 0
-        beta = self._get_beta(epoch) if train else self.cfg["kl_weight"]
+        beta = self._get_beta(epoch)  # same annealing schedule for train and val
         torch.set_grad_enabled(train)
         for batch in loader:
             batch = _to_device(batch, self.device)
@@ -64,6 +64,7 @@ class Trainer:
             loss, comps = elbo_loss(out, batch, self.cfg, beta=beta)
             if train:
                 if not torch.isfinite(loss):
+                    print(f"  [WARN] non-finite loss ({loss.item():.4f}) at epoch {epoch}, batch skipped")
                     continue
                 self.opt.zero_grad()
                 loss.backward()

@@ -1,0 +1,26 @@
+%% aaai25.sty — MINIMAL STUB for local compilation only
+%% Replace with the official file from https://aaai.org/authorkit25/
+%% before submission.
+
+\ProvidesPackage{aaai25}[2024/01/01 AAAI 2025 stub]
+
+% Two-column layout, AAAI margins
+\RequirePackage[
+  top=1in, bottom=1in, left=0.75in, right=0.75in,
+  columnsep=0.375in
+]{geometry}
+\twocolumn
+
+% Section formatting (unnumbered after abstract)
+\setcounter{secnumdepth}{2}
+
+% Tight paragraph spacing
+\setlength{\parskip}{0pt}
+\setlength{\parindent}{0.25in}
+
+% Caption formatting
+\RequirePackage[font=small,labelfont=bf]{caption}
+
+% Suppress AAAI-specific commands that may appear in templates
+\newcommand{\nocopyright}{}
+\newcommand{\aaaisubmission}{}

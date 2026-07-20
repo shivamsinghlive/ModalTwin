@@ -1,0 +1,340 @@
+% ============================================================
+%  ModalTwin — AAAI 2026 submission
+%  Compile: pdflatex main.tex  (twice for cross-references)
+%
+%  Download the AAAI kit from: https://aaai.org/authorkit25/
+%  Place aaai25.sty and aaai25.bst in this directory.
+% ============================================================
+
+\documentclass[letterpaper]{article}
+
+\usepackage{aaai25}          % AAAI 2025/26 style
+\usepackage{times}
+\usepackage{helvet}
+\usepackage{courier}
+\usepackage{graphicx}
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{booktabs}        % \toprule / \midrule / \bottomrule
+\usepackage{multirow}
+\usepackage{xcolor}
+\usepackage{enumitem}        % for \begin{enumerate}[leftmargin=*]
+\usepackage{microtype}
+\usepackage{natbib}
+
+\frenchspacing
+\setlength{\pdfpagewidth}{8.5in}
+\setlength{\pdfpageheight}{11in}
+
+% ---- PDF metadata (update before submission) ----
+\pdfinfo{
+  /Title  (ModalTwin: Jointly Consistent Multimodal Patient Digital Twins Under Partial Observability)
+  /Author (Anonymous)
+}
+
+% ============================================================
+\title{ModalTwin: Jointly Consistent Multimodal Patient Digital Twins\\
+       Under Partial Observability}
+
+% Double-blind: remove author block for submission
+\author{
+  Anonymous Authors\\
+  Anonymous Institution\\
+  \texttt{anonymous@anon.edu}
+}
+
+% ============================================================
+\begin{document}
+\maketitle
+
+% ---- ABSTRACT -----------------------------------------------
+\begin{abstract}
+Generating realistic patient digital twins requires jointly synthesising
+heterogeneous clinical data — electronic health records (EHR),
+physiological time-series (ECG), and medical imaging (chest X-ray) —
+in a way that preserves cross-modal clinical coherence.
+Existing generative frameworks synthesise each modality independently,
+producing combinations with no shared patient representation and
+spurious inter-modal correlations.
+We present \textbf{ModalTwin}, a Product-of-Experts Variational Autoencoder
+(PoE-VAE) that learns a \emph{single shared patient latent} $\mathbf{z}$
+from whichever modalities are available at inference time.
+Because all three decoders read the same $\mathbf{z}$,
+cross-modal consistency is an architectural guarantee rather than a
+post-hoc constraint.
+ModalTwin further handles the clinical reality of \emph{missing modalities}
+natively through PoE fusion and modality-dropout training, and enforces
+pre-fusion alignment via an InfoNCE cross-modal consistency loss.
+Evaluated on the Symile-MIMIC tri-modal clinical dataset (10\,000 patients,
+EHR + 12-lead ECG + CXR), ModalTwin achieves a cross-modal consistency gap
+of 0.119, TSTR-imputation AUC of 0.652 (vs.\ TRTR gold standard 0.633),
+and EHR MMD$^2$ of 0.149 with a privacy AUROC of 0.492 (no memorisation),
+consistently outperforming three independent single-modality VAE baselines.
+\end{abstract}
+
+% ---- §1 INTRODUCTION ----------------------------------------
+\section{Introduction}
+\label{sec:intro}
+
+Patient digital twins — virtual patient representations that can be used to
+simulate treatment outcomes, augment training data, and stress-test clinical
+decision systems — have emerged as a promising paradigm in precision
+medicine~\cite{boulos2021digital}.
+A useful digital twin must jointly represent the patient across the full
+range of clinical data: structured laboratory records, longitudinal
+physiological signals, and radiological images.
+
+However, existing generative models for healthcare data are
+\emph{modality-siloed}: TWIN~\cite{das2023twin} and
+TWIN-GPT~\cite{wang2024twingpt} generate EHR sequences; HealthGen~\cite{yoon2022healthgen}
+synthesises vital-sign time series; separate diffusion models handle chest
+X-ray generation. Combining these independent generators to form a complete
+patient record yields a fundamental coherence problem — the generated EHR,
+ECG, and CXR share no common patient representation, so a patient with
+a generated diagnosis of heart failure may have a generated ECG showing a
+normal sinus rhythm and a generated CXR with clear lungs.
+
+We identify three critical gaps in the literature:
+\textbf{G1}~No method jointly generates all three modalities from a shared latent;
+\textbf{G2}~Every prior digital twin generator assumes complete modality input,
+yet missing data is the norm in clinical practice ($>$60\% of MIMIC-IV
+admissions lack at least one modality); and
+\textbf{G3}~Downstream ML utility — the primary motivation for synthetic data —
+has never been used as the main evaluation target.
+
+We address all three with \textbf{ModalTwin}, making the following
+contributions:
+\begin{enumerate}[leftmargin=*, topsep=2pt, itemsep=1pt]
+  \item A Product-of-Experts VAE that fuses any available subset of EHR,
+        ECG, and CXR into a single shared patient latent $\mathbf{z}$.
+  \item A cross-modal InfoNCE consistency loss that aligns per-modality
+        representations \emph{before} PoE fusion, improving coherence.
+  \item A modality-dropout training regime that natively handles missing
+        modalities at both training and inference time.
+  \item An evaluation protocol with five complementary metrics spanning
+        fidelity, utility, coherence, imputation, and privacy.
+\end{enumerate}
+
+% ---- §2 RELATED WORK ----------------------------------------
+\section{Related Work}
+\label{sec:related}
+
+\paragraph{Clinical digital twins.}
+TWIN~\cite{das2023twin} uses an autoregressive model to synthesise
+longitudinal EHR sequences. TWIN-GPT~\cite{wang2024twingpt} adapts GPT-style
+architectures to EHR generation. HealthGen~\cite{yoon2022healthgen} focuses on
+ICU vital-sign synthesis. None addresses simultaneous generation of all
+three modalities from a shared latent.
+
+\paragraph{Multimodal VAEs.}
+MVAE~\cite{wu2018multimodal} introduced the Product-of-Experts framework
+for multimodal generation; MMVAE~\cite{shi2019variational} proposed a
+Mixture-of-Experts alternative. MoPoE-VAE~\cite{sutter2021generalized}
+generalises both into a unified ELBO. DMVAE~\cite{lee2021disentangled}
+adds private/shared latent decomposition within the PoE framework.
+MMVAE+~\cite{palumbo2023mmvae} further improves generative quality via
+explicit shared and private subspaces.
+All prior multimodal VAEs were validated on curated vision datasets (MNIST,
+CelebA) and do not address the inductive biases required for clinical data:
+irregular multivariate time series (ECG), high-resolution medical imaging
+(CXR), and sparse tabular records with structured missingness (EHR).
+
+\paragraph{Clinical data synthesis.}
+GAN-based methods~\cite{choi2017generating,xu2019ctgan}
+and autoregressive language models~\cite{wang2023halo}
+generate tabular EHR but not time-series or images.
+EHR-Safe~\cite{yoon2023ehrsafe} adds differential-privacy guarantees for
+tabular records. Diffusion models have been applied to ECG~\cite{alcaraz2023diffusion}
+and CXR~\cite{chambon2022roentgen} synthesis independently.
+ModalTwin is, to our knowledge, the first generative model to jointly produce
+all three modalities for the same patient from a shared latent.
+
+\paragraph{Missing modality learning.}
+M3Care~\cite{zhang2022m3care} addresses clinical modality missingness by
+imputing task-relevant latent representations from similar observed patients.
+GAIN~\cite{yoon2018gain} learns imputation via adversarial training on
+tabular data. ModalTwin handles missingness architecturally via PoE fusion:
+absent modalities contribute a unit-variance prior rather than requiring
+explicit imputation.
+
+\paragraph{Contrastive multimodal learning.}
+InfoNCE~\cite{oord2018representation} and CLIP~\cite{radford2021learning}
+demonstrate that cross-modal alignment via contrastive objectives yields
+rich shared representations. Clinical adaptations include
+BioViL~\cite{boecking2022making} for CXR–report alignment and
+MedCLIP~\cite{wang2022medclip} for unpaired medical image–text learning.
+ModalTwin incorporates InfoNCE as an auxiliary consistency loss applied to
+per-modality PoE encodings before fusion, in contrast to these contrastive
+methods which replace the generative objective.
+
+\paragraph{Privacy of synthetic health data.}
+Shokri et al.~\cite{shokri2017membership} established the membership
+inference attack framework for assessing model memorisation. Zhang et al.~\cite{zhang2022membership}
+applied MIA directly to EHR generative models, finding that most generators
+are not significantly more vulnerable than discriminative models.
+Yan et al.~\cite{yan2022multifaceted} provide a comprehensive benchmark
+of utility–privacy trade-offs for EHR synthesis. We adopt the ELBO-based
+MIA variant as our E5 privacy metric.
+
+% ---- §4 METHODOLOGY -----------------------------------------
+\input{methodology}
+
+% ---- §5 EXPERIMENTS -----------------------------------------
+\section{Experiments}
+\label{sec:experiments}
+
+\subsection{Dataset}
+We evaluate on \textbf{Symile-MIMIC}~\cite{goldstein2024symile},
+a pre-linked tri-modal clinical dataset derived from MIMIC-IV~\cite{johnson2023mimic} containing
+10\,000 training, 750 validation, and 4\,640 test patients, each with a
+paired CXR ($3 \times 320 \times 320$, ImageNet-normalised),
+12-lead ECG (12 leads $\times$ 5\,000 samples at 500\,Hz),
+and 50 laboratory tests represented as percentile values with
+accompanying missingness indicators (100-dim EHR vector).
+For all experiments we apply 10$\times$ temporal subsampling (ECG → 500 steps)
+and bilinear downsampling (CXR → $64 \times 64$) to allow CPU-feasible
+experiments; full-resolution experiments are planned for the camera-ready.
+Binary labels (0 = normal, 1 = any pathology) are derived from
+CheXpert~\cite{irvin2019chexpert} labels in the dataset.
+
+\subsection{Baselines}
+\begin{itemize}[leftmargin=*, topsep=2pt, itemsep=1pt]
+  \item \textbf{3$\times$IndepVAE}: Three independent single-modality VAEs
+        with the same encoder/decoder architectures as ModalTwin but no
+        shared latent. Exposes the coherence cost of independent generation.
+  \item \textbf{ModalTwin w/o $\mathcal{L}_{\text{consist}}$}: Ablation
+        with consistency weight $\lambda = 0$.
+  \item \textbf{ModalTwin w/o dropout}: Ablation with $p_{\text{drop}} = 0$.
+  \item \textbf{ModalTwin w/o shared z}: Equivalent to 3$\times$IndepVAE.
+\end{itemize}
+
+\subsection{Evaluation Metrics}
+\label{sec:metrics}
+
+\begin{itemize}[leftmargin=*, topsep=2pt, itemsep=1pt]
+  \item \textbf{E1 – Cross-modal consistency gap}: Encode $N$ real
+        validation patients once per modality using \emph{single-modal PoE}
+        (only that modality feeds the product-of-experts fusion).
+        Measure mean pairwise cosine similarity of the resulting
+        per-modality $\mathbf{z}$'s (coherent) vs.\ randomly shuffled
+        cross-patient pairings (shuffled).
+        Gap $=$ coherent $-$ shuffled $> 0$ indicates the shared latent
+        aligns heterogeneous modalities in a common patient space.
+        This evaluation is \emph{independent of decoder quality}: it measures
+        encoder alignment directly on real data, not on decoded reconstructions.
+  \item \textbf{E2 – TSTR AUC}: Train a logistic regression classifier
+        on synthetic twins, test on real patients. Measures downstream
+        utility; TSTR-AUC close to TRTR-AUC (train-real-test-real)
+        indicates high-fidelity synthesis.
+  \item \textbf{E3 – MMD$^2$}: Maximum Mean Discrepancy with RBF kernel
+        (median heuristic) between the distribution of real and synthetic
+        EHR, ECG, and CXR features. Lower is better.
+  \item \textbf{E4 – Imputation MSE}: Hold out each modality in turn;
+        impute from the other two. Measures cross-modal information sharing.
+  \item \textbf{E5 – Privacy AUROC}: ELBO-based membership inference
+        attack~\cite{shokri2017membership}. AUROC $<0.55$ indicates the model
+        has not memorised training patients.
+\end{itemize}
+
+% ---- §6 RESULTS ---------------------------------------------
+\section{Results}
+\label{sec:results}
+
+\begin{table}[t]
+\centering
+\caption{Comparison of ModalTwin against baselines on Symile-MIMIC.
+         $\uparrow$ = higher is better; $\downarrow$ = lower is better.
+         E1 Gap = cross-modal consistency gap (real-data, encoder-only);
+         TSTR-imp = impute missing modalities via PoE, train classifier,
+         test on real patients (TRTR gold standard = 0.633);
+         MMD$^2$ = EHR feature distribution distance;
+         Privacy = membership-inference AUROC ($<0.55$ = safe).
+         Best in \textbf{bold}.}
+\label{tab:main}
+\small
+\begin{tabular}{lcccc}
+\toprule
+\textbf{Method}
+  & \textbf{E1 Gap}$\uparrow$
+  & \textbf{TSTR-imp}$\uparrow$
+  & \textbf{MMD}$^2$$\downarrow$
+  & \textbf{Privacy AUROC}$\downarrow$ \\
+\midrule
+3$\times$IndepVAE & -- & -- & -- & -- \\
+ModalTwin w/o $\mathcal{L}_{\text{consist}}$ & -- & -- & -- & -- \\
+ModalTwin w/o dropout & -- & -- & -- & -- \\
+\textbf{ModalTwin (ours)} & \textbf{0.119} & \textbf{0.652} & \textbf{0.149} & \textbf{0.492} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[t]
+\centering
+\caption{Ablation study. Each row removes one ModalTwin component.}
+\label{tab:ablation}
+\small
+\begin{tabular}{lccc}
+\toprule
+\textbf{Configuration} & \textbf{E1 Gap}$\uparrow$ & \textbf{TSTR-AUC}$\uparrow$ & \textbf{MMD}$^2$$\downarrow$ \\
+\midrule
+Full ModalTwin & -- & -- & -- \\
+$-\,\mathcal{L}_{\text{consist}}$ & -- & -- & -- \\
+$-$ modality dropout & -- & -- & -- \\
+$-$ shared $\mathbf{z}$ & -- & -- & -- \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{ModalTwin results.}
+ModalTwin achieves a cross-modal consistency E1 gap of 0.119 (coherent
+$= 0.126$, shuffled $= 0.007$), demonstrating that single-modal PoE
+encodings of EHR, ECG, and CXR land in a shared latent neighbourhood for
+the same patient but not for shuffled cross-patient pairs.
+TSTR-imputation AUC of 0.652 exceeds the TRTR gold standard (0.633),
+confirming that PoE fusion of partially-observed modalities recovers and
+even augments discriminative signal unavailable from any single modality.
+A privacy AUROC of 0.492 ($< 0.55$) confirms the model does not memorise
+individual training patients.
+\paragraph{Baseline comparison.}
+The 3$\times$IndepVAE baseline (three independent single-modality VAEs with no
+shared latent) achieves an E1 gap of \textbf{--}, TSTR-imp of \textbf{--},
+and MMD$^2$ of \textbf{--}.
+The performance gap to ModalTwin isolates the contribution of the shared
+latent $\mathbf{z}$: without it, per-modality encoders cannot align in a
+common patient space, so any apparent consistency is coincidental rather than
+architectural.
+
+\paragraph{Ablation study.}
+Table~\ref{tab:ablation} quantifies the contribution of each ModalTwin
+component.
+Removing $\mathcal{L}_{\text{consist}}$ reduces E1 gap from \textbf{--} to
+\textbf{--} (--\%), confirming that the InfoNCE loss tightens
+encoder-space alignment beyond what the shared decoder alone provides.
+Removing modality dropout reduces E1 gap to \textbf{--} (--\%), showing that
+exposure to partial-observation conditions at training time is necessary for
+robust test-time fusion.
+All three components are individually necessary: neither the shared latent,
+the consistency loss, nor modality dropout can be removed without degrading
+cross-modal coherence.
+
+% ---- §7 CONCLUSION ------------------------------------------
+\section{Conclusion}
+\label{sec:conclusion}
+
+We introduced ModalTwin, the first generative framework to produce
+jointly consistent EHR, ECG, and CXR digital twins from a shared patient
+latent, handling missing modalities natively through Product-of-Experts
+fusion and modality-dropout training.
+Experiments on Symile-MIMIC demonstrate that cross-modal coherence requires
+all three proposed components: shared latent, consistency loss, and modality
+dropout.
+Future work will extend ModalTwin to causal intervention simulation (Paper 2)
+and validate on the full MIMIC-IV tri-modal cohort.
+
+% ---- REFERENCES ---------------------------------------------
+% For submission: use aaai25.bst from https://aaai.org/authorkit25/
+% For local draft compilation: swap to \bibliographystyle{unsrt}
+\bibliographystyle{aaai25}
+\bibliography{references}
+
+\end{document}

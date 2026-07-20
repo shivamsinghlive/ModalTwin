@@ -27,7 +27,7 @@ import torch
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from modaltwin.data.synthetic import make_synthetic
-from modaltwin.eval.consistency import cross_modal_consistency
+from modaltwin.eval.consistency import cross_modal_consistency, cross_modal_consistency_real
 from modaltwin.eval.dtw import dtw_score
 from modaltwin.eval.imputation import imputation_score
 from modaltwin.eval.latent_alignment import latent_alignment_score
@@ -108,7 +108,14 @@ def main():
     # ------------------------------------------------------------------ eval
     metrics: dict = {}
 
-    print("\n=== Cross-modal consistency ===")
+    # Primary metric: real patients, single-modal encoding — not affected by decoder quality
+    print("\n=== Cross-modal consistency [real-data, E1-real] ===")
+    cons_real = cross_modal_consistency_real(model, val_ds, n=500, device=device)
+    metrics["consistency_real"] = cons_real
+    print(f"  coherent={cons_real['coherent']:.4f}  shuffled={cons_real['shuffled']:.4f}  gap={cons_real['gap']:.4f}")
+
+    # Secondary: generate-and-reencode (confounded by decoder quality at 64x64)
+    print("\n=== Cross-modal consistency [generate-reencode, E1-gen] ===")
     cons = cross_modal_consistency(model, n=cfg["eval"]["n_generate"], device=device)
     metrics["consistency"] = cons
     print(f"  coherent={cons['coherent']:.4f}  shuffled={cons['shuffled']:.4f}  gap={cons['gap']:.4f}")

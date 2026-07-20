@@ -35,7 +35,7 @@ import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from modaltwin.data.synthetic import make_synthetic
-from modaltwin.eval.consistency import cross_modal_consistency
+from modaltwin.eval.consistency import cross_modal_consistency_real
 from modaltwin.eval.tstr import tstr_score
 from modaltwin.models.modaltwin import ModalTwin
 from modaltwin.training.trainer import Trainer
@@ -87,7 +87,8 @@ def _run_modaltwin(cfg: dict) -> dict:
     model = ModalTwin(cfg["data"], cfg["model"])
     Trainer(model, train_ds, val_ds, cfg["train"], device=device).fit()
 
-    cons = cross_modal_consistency(model, n=cfg["eval"]["n_generate"], device=device)
+    # Use real-data single-modal consistency — not confounded by decoder quality
+    cons = cross_modal_consistency_real(model, val_ds, n=500, device=device)
     tstr = tstr_score(model, train_ds, val_ds, feature="ehr", device=device)
 
     return {
@@ -138,11 +139,13 @@ def _run_baseline(config_path: str) -> dict:
     if metrics_path and os.path.exists(metrics_path):
         with open(metrics_path) as f:
             data = json.load(f)
-        cons = data.get("consistency", {})
+        # Prefer real-data metric; fall back to old generate-reencode key
+        cons = data.get("consistency_real", data.get("consistency", {}))
+        tstr_ehr = data.get("tstr_ehr", {})
         return {
             "consistency_gap": cons.get("gap", float("nan")),
-            "tstr_auc":        float("nan"),   # baseline does not compute TSTR
-            "trtr_tstr_gap":   float("nan"),
+            "tstr_auc":        tstr_ehr.get("tstr", float("nan")),
+            "trtr_tstr_gap":   tstr_ehr.get("gap",  float("nan")),
         }
 
     # Could not read metrics — return NaN rather than crashing the table.

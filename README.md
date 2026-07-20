@@ -1,8 +1,8 @@
 # ModalTwin
 
-**Jointly Consistent Multimodal Patient Digital Twin Generation from Incomplete Healthcare Data for Downstream Machine Learning.**
+**Jointly Consistent Multimodal Patient Digital Twins Under Partial Observability.**
 
-ModalTwin learns a **single patient-level latent `z`** shared across structured EHR, physiological time series, and medical imaging. Because every modality decoder reads from the same `z`, the generated modalities for a patient are **coherent by construction** — addressing the core failure of pipelines that generate each modality with a separate model.
+ModalTwin learns a **single patient-level latent `z`** shared across EHR (lab tests), 12-lead ECG, and chest X-ray (CXR). Because every modality decoder reads the same `z`, the generated modalities for a patient are **coherent by construction** — addressing the core failure of pipelines that generate each modality with a separate model.
 
 ---
 
@@ -12,14 +12,14 @@ ModalTwin learns a **single patient-level latent `z`** shared across structured 
         EHR ──► Enc_ehr ─┐
                          ├─► Product-of-Experts ─► q(z | present subset) ─► z ──┬─► Dec_ehr ─► EHR'
  time series ──► Enc_ts ─┤   (any subset of                                     ├─► Dec_ts  ─► TS'
-                         │    modalities works)                                  ├─► Dec_img ─► IMG'
+                         │    modalities works)                                  ├─► Dec_img ─► CXR'
      imaging ──► Enc_img ┘                                                       └─► Dec_y   ─► label
 ```
 
-- **Product-of-Experts (PoE):** aggregates whichever modalities are present into one shared posterior. Missing modalities are handled natively — no imputation pre-step needed.
-- **Modality-dropout ELBO:** during training, present modalities are randomly dropped from the encoder but still reconstructed — this forces cross-modal imputation learning.
+- **Product-of-Experts (PoE):** aggregates whichever modalities are present into one shared posterior. Missing modalities are handled natively.
+- **Modality-dropout ELBO:** present modalities are randomly dropped from the encoder but still reconstructed — forces cross-modal imputation learning.
+- **InfoNCE consistency loss:** enforces pre-fusion latent alignment across modalities for the same patient.
 - **Free-bits:** prevents posterior collapse so the shared latent stays informative.
-- **Label head `p(y|z)`:** lets prior-sampled twins carry a class label, enabling unconditional TSTR evaluation.
 
 ---
 
@@ -33,7 +33,7 @@ cd ModalTwin
 pip install -r requirements.txt
 ```
 
-### 2. Smoke test (confirms everything works, ~30 seconds)
+### 2. Smoke test (~30 seconds)
 
 ```bash
 python tests/test_smoke.py
@@ -41,89 +41,80 @@ python tests/test_smoke.py
 
 Expected output ends with: `ALL SMOKE CHECKS PASSED`
 
-### 3. Train on synthetic data (~1 min on CPU)
+### 3. Train on Symile-MIMIC (primary dataset)
 
 ```bash
-python scripts/train.py --config configs/default.yaml
+python scripts/train.py --config configs/symile.yaml
 ```
 
-Every run automatically saves to a timestamped folder:
+Every run saves to a timestamped folder:
 ```
-results/synthetic_<timestamp>/
+results/symile_<timestamp>/
     config.yaml          exact config used
-    training_log.csv     epoch-by-epoch losses (open in Excel)
-    metrics.json         consistency + TSTR scores
-    report.md            human-readable summary
-
-data/generated/synthetic_<timestamp>/
-    twins.npz            2000 generated digital twins
-    synthetic_data.npz   the synthetic training data
+    training_log.csv     epoch-by-epoch losses
+    metrics.json         all evaluation scores (E1-real, TSTR, MMD², privacy)
 ```
 
-### 4. Train on PTB-XL real data (see Data section first)
+### 4. Evaluate a saved checkpoint
 
 ```bash
-python scripts/train.py --config configs/ptbxl.yaml
+python scripts/eval_checkpoint.py --config configs/symile.yaml \
+    --ckpt checkpoints/modaltwin_symile.pt
 ```
 
-### 5. Generate twins from an existing checkpoint
+### 5. Run ablation study (4 configurations)
 
 ```bash
-python scripts/save_twins.py --config configs/default.yaml --n 2000
+python scripts/run_ablations.py --config configs/symile.yaml
 ```
 
 ---
 
-## Verified results (synthetic, 20 epochs, CPU)
+## Verified results — Symile-MIMIC (25 epochs, CPU)
 
-| Metric | Value | Meaning |
-|--------|-------|---------|
-| Cross-modal consistency gap | **+0.190** | Twins are internally coherent ✅ |
-| TSTR AUC | **0.952** | Twins nearly as useful as real data ✅ |
-| TRTR AUC (gold standard) | **0.997** | |
-| TRTR − TSTR gap | **0.045** | Small gap = high twin utility ✅ |
+| Metric | ModalTwin | Meaning |
+|--------|-----------|---------|
+| E1-real gap (↑) | **0.119** | Cross-modal latent alignment on real patients ✅ |
+| TSTR-impute AUC (↑) | **0.652** | Imputed-modality classifier beats TRTR (0.633) ✅ |
+| EHR MMD² (↓) | **0.149** | Feature distribution close to real data ✅ |
+| Privacy AUROC (↓) | **0.492** | < 0.55 = no memorisation ✅ |
+
+**E1-real** encodes each modality independently via single-modal PoE on real patients and measures mean pairwise cosine similarity (coherent vs. shuffled). This metric is decoder-quality independent.
 
 ---
 
 ## Data
 
 **Datasets are NOT included in this repo and must never be committed.**
-See below for where to get each one.
 
-### Synthetic (default — no download needed)
+### Symile-MIMIC (primary — tri-modal)
 
-The built-in synthetic generator creates fake patients where a hidden shared factor drives all 3 modalities mathematically. This is the primary development harness — cross-modal consistency has ground truth here. No download required.
+10,000 patients with EHR (50 lab percentiles + 50 missingness flags), 12-lead ECG (5000 timesteps at 500 Hz), and chest X-ray (3-channel, 320×320). Labels from CheXpert (binary: pathology vs. no finding).
 
-### PTB-XL — real ECG data (open access)
+Download from PhysioNet (requires credentialed access):
+```
+https://physionet.org/content/symile-mimic/
+```
 
-21,000 patients with 12-lead ECG (time series) + structured metadata (EHR). No imaging.
+Config already points to the correct path in `configs/symile.yaml`. Update `data.data_dir` to your local path.
 
-**Download from Kaggle:**
-1. Go to [kaggle.com](https://www.kaggle.com) → Settings → API → Create New Token
-2. Place your credentials at `C:\Users\<you>\.kaggle\kaggle.json`:
-   ```json
-   {"username":"your_username","key":"your_api_key"}
-   ```
-3. Download:
-   ```bash
-   pip install kaggle
-   mkdir -p data/raw/ptbxl
-   kaggle datasets download khyeh0719/ptb-xl-dataset -p data/raw/ptbxl --unzip
-   ```
-4. The config already points to the right path. Run:
-   ```bash
-   python scripts/train.py --config configs/ptbxl.yaml
-   ```
+### Synthetic (no download needed)
 
-### MIMIC-IV + MIMIC-CXR (true tri-modal — future work)
+Built-in generator. A hidden shared factor drives all 3 modalities mathematically — consistency has ground truth. Good for architecture iteration.
 
-The only public dataset linking EHR + ECG/vitals + chest X-rays to the same patients.
-Requires **credentialed access** via PhysioNet:
-1. Complete the CITI "Data or Specimens Only Research" course
-2. Sign the Data Use Agreement at [physionet.org](https://physionet.org/content/mimiciv/)
-3. Approval takes days–weeks — **apply now if you need it**
+```bash
+python scripts/train.py --config configs/default.yaml
+```
 
-Loader stub: add a `make_mimic()` function in `modaltwin/data/` following the same interface as `ptbxl.py`, then add `"mimic"` to the `LOADERS` dict in `scripts/train.py`.
+### PTB-XL (open access, EHR + ECG only)
+
+21,000 patients. No chest X-ray — set `recon_weights.img: 0.0` in the config.
+
+```bash
+pip install kaggle
+kaggle datasets download khyeh0719/ptb-xl-dataset -p data/raw/ptbxl --unzip
+python scripts/train.py --config configs/ptbxl.yaml
+```
 
 ---
 
@@ -132,61 +123,63 @@ Loader stub: add a `make_mimic()` function in `modaltwin/data/` following the sa
 ```
 modaltwin/
   data/
-    base.py          shared dict interface all datasets must follow
-    synthetic.py     synthetic multimodal generator (known shared factor)
-    ptbxl.py         PTB-XL real data loader (EHR + ECG)
-    README.md        dataset guide + how to add new loaders
+    base.py          shared dict interface (MODALITIES, collate)
+    synthetic.py     synthetic multimodal generator
+    ptbxl.py         PTB-XL loader (EHR + ECG, no image)
+    symile.py        Symile-MIMIC loader (EHR + ECG + CXR)  ← primary
+    README.md        dataset guide
   models/
     poe.py           Product-of-Experts latent aggregation
-    encoders.py      per-modality encoders (EHR: MLP, TS: CNN, IMG: CNN)
-    decoders.py      per-modality decoders + label head
+    encoders.py      EHREncoder (MLP), TSEncoder (TCN), ImageEncoder (ResNet-18)
+    decoders.py      EHRDecoder, TSDecoder, ImageDecoder, LabelDecoder
     modaltwin.py     full model: encode / decode / generate / impute
   training/
-    loss.py          partial-observability ELBO + modality dropout + free-bits
-    trainer.py       training loop
+    loss.py          ELBO + modality dropout + free-bits + InfoNCE
+    trainer.py       beta annealing, cosine LR, checkpoint save
   eval/
-    consistency.py   cross-modal consistency metric (paper contribution)
-    tstr.py          TSTR downstream utility (TRTR / TSTR / TSTR-impute)
+    consistency.py   E1-real (real patients, single-modal PoE) + E1-gen (generate-reencode)
+    tstr.py          TSTR / TRTR / TSTR-impute
+    dtw.py           DTW for time series fidelity
+    mmd.py           MMD² for EHR distribution fidelity
+    imputation.py    E4: hold-out imputation MSE
+    privacy.py       E5: membership inference AUROC
   utils/
     __init__.py      load_config, set_seed
-    reporter.py      automatic run reporting (saves all outputs per run)
+    reporter.py      timestamped run folder with all outputs
 
 configs/
-  default.yaml       synthetic data, CPU-friendly (start here)
-  ptbxl.yaml         PTB-XL real data
+  default.yaml       synthetic, CPU-friendly
+  ptbxl.yaml         PTB-XL (EHR + ECG)
+  symile.yaml        Symile-MIMIC (EHR + ECG + CXR) ← primary
 
 scripts/
-  train.py           main training + eval + reporting script
-  generate.py        generate twins + save preview image
-  save_twins.py      generate twins from checkpoint and save to .npz
+  train.py           train + all eval metrics + checkpoint save
+  train_baseline.py  3×IndepVAE baseline (no shared z)
+  run_ablations.py   4-way ablation (full / no consistency / no dropout / no shared z)
+  run_seeds.py       multi-seed runner → mean ± std
+  eval_checkpoint.py evaluate a saved checkpoint without retraining
+  make_figure.py     generate architecture diagram for paper
+
+paper/
+  main.tex           AAAI-format paper draft
+  methodology.tex    methods section (included by main.tex)
+  references.bib     46-entry bibliography
+  figures/           generated figures
 
 tests/
-  test_smoke.py      fast end-to-end sanity check (2 epochs)
+  test_smoke.py      end-to-end sanity check (2 epochs, all metrics)
 ```
 
 ---
 
-## What the next teammate needs to do
+## Key hyperparameters — `configs/symile.yaml`
 
-These are the remaining experiments needed to complete the paper:
-
-1. **Independent baseline** — generate EHR, TS, image with separate models, combine, measure consistency gap (should be ≈ 0). This is the key comparison that proves shared-z causes coherence.
-2. **Missingness ablation** — sweep `present_prob` from 100% → 20%, plot TSTR vs missingness level.
-3. **PTB-XL training** — `python scripts/train.py --config configs/ptbxl.yaml`
-4. **Apply for MIMIC access** on PhysioNet — start now, takes weeks.
-5. **Latent-diffusion imaging decoder** — replace the VAE decoder for sharp X-rays (needs GPU).
-6. **MoPoE ablation** — mixture-of-PoE-subsets vs plain PoE.
-
----
-
-## Key hyperparameters
-
-All in `configs/default.yaml` or `configs/ptbxl.yaml`:
-
-| Parameter | Default | Effect |
-|-----------|---------|--------|
-| `model.z_dim` | 16 | Shared latent size — increase for more expressive twins |
-| `train.kl_weight` | 0.5 | Beta in beta-VAE — higher = more regularised latent |
-| `train.free_bits` | 0.3 | Nats reserved per dim — prevents posterior collapse |
-| `train.modality_dropout` | 0.5 | Prob of dropping a modality from encoder — trains imputation |
-| `data.present_prob` | ehr:0.8 ts:0.7 img:0.6 | Controls missingness in training data |
+| Parameter | Value | Effect |
+|-----------|-------|--------|
+| `model.z_dim` | 32 | Shared latent dimensionality |
+| `train.kl_weight` | 0.5 | Max β in beta-VAE annealing |
+| `train.beta_anneal_epochs` | 10 | Epochs to ramp β from 0 → kl_weight |
+| `train.free_bits` | 0.1 | Nats reserved per z dim (floor = 3.2 nats total) |
+| `train.modality_dropout` | 0.4 | Fraction of present modalities dropped from encoder |
+| `train.consistency_weight` | 0.1 | λ for InfoNCE loss |
+| `train.temperature` | 0.1 | InfoNCE softmax temperature |

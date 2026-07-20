@@ -5,6 +5,29 @@ All datasets must yield samples in the dict format defined in
 fills `MultimodalDataset.samples` with that format and the model/trainer/eval
 code works unchanged.
 
+## 0. Symile-MIMIC (primary — tri-modal, real clinical data)
+
+[symile.py](symile.py). 10,000 train / 750 val / 4,640 test patients with
+fully paired EHR (50 lab percentiles + 50 missingness flags), 12-lead ECG
+(5000 timesteps at 500 Hz), and chest X-ray (3-channel, 320×320).
+Labels from CheXpert binary (pathology vs. no finding).
+
+```yaml
+data:
+  source: symile
+  data_dir: /path/to/symile-mimic-*/
+  ts_subsample: 10    # 5000 → 500 steps
+  img_resize: 64      # 320 → 64 for CPU runs (use 128 for GPU)
+  ehr_dim: 100
+```
+
+Download from PhysioNet (requires credentialed access):
+`https://physionet.org/content/symile-mimic/`
+
+**Note on masks:** all masks are set to True for all modalities (Symile-MIMIC
+has no natural per-patient missingness). Partial observability is simulated
+via modality dropout in the trainer (`modality_dropout` config param).
+
 ## 1. Synthetic (default, available now)
 
 [synthetic.py](synthetic.py). A known shared factor `s` drives all modalities,
@@ -18,7 +41,8 @@ The paper needs modalities **linked to the same patient**. Important reality:
 
 | Source | EHR | Time series | Imaging | Patient-linked across all 3? |
 |---|---|---|---|---|
-| **MIMIC-IV + MIMIC-IV-ECG + MIMIC-CXR** | ✅ | ✅ ECG/vitals | ✅ CXR | **Yes** (by `subject_id`) |
+| **Symile-MIMIC** (credentialed) | ✅ | ✅ 12-lead ECG | ✅ CXR | **Yes** — 10K train patients ✅ |
+| **MIMIC-IV + MIMIC-IV-ECG + MIMIC-CXR** | ✅ | ✅ ECG/vitals | ✅ CXR | **Yes** (by `subject_id`) — larger, future work |
 | **PTB-XL** (open / Kaggle) | ✅ metadata | ✅ 12-lead ECG | ❌ | EHR+TS only |
 | Kaggle **Chest X-Ray Pneumonia** / **NIH ChestX-ray14** | ❌ | ❌ | ✅ | image only |
 | **eICU** (credentialed) | ✅ | ✅ vitals | ❌ | EHR+TS only |

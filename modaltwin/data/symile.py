@@ -118,6 +118,10 @@ class SymileMIMICDataset(MultimodalDataset):
                     "ts":    torch.from_numpy(ecg[i]).float(),
                     "img":   torch.from_numpy(cxr[i]).float(),
                     "label": torch.tensor(int(labels[i]), dtype=torch.long),
+                    # All modalities present for every Symile-MIMIC patient.
+                    # Per-patient clinical missingness is encoded inside the EHR feature
+                    # vector (50-dim binary flags); modality-level dropout is handled
+                    # stochastically by the Trainer (modality_dropout config param).
                     "mask":  {"ehr": True, "ts": True, "img": True},
                 }
             )

@@ -18,6 +18,8 @@ encoder its reconstruction term becomes a pure cross-modal imputation loss.
 
 from __future__ import annotations
 
+import random
+
 import torch
 import torch.nn.functional as F
 
@@ -42,10 +44,12 @@ def sample_drop_mask(present: dict[str, torch.Tensor], p: float) -> dict[str, to
     ).sum(0)
     need_fix = (present_count > 0) & (survive_count == 0)  # [B]
     if need_fix.any():
-        for m in MODALITIES:
+        mods = list(MODALITIES)
+        random.shuffle(mods)   # avoid always restoring the first modality (EHR bias)
+        for m in mods:
             restore = need_fix & present[m]
             drop[m] = drop[m] & ~restore
-            need_fix = need_fix & ~present[m]
+            need_fix = need_fix & ~restore
     return drop
 
 

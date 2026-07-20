@@ -34,10 +34,28 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from modaltwin.data.base import MODALITIES, collate
 from modaltwin.data.synthetic import make_synthetic
-from modaltwin.eval import cross_modal_consistency, tstr_score
+from modaltwin.eval.consistency import cross_modal_consistency_real
+from modaltwin.eval.tstr import tstr_score
 from modaltwin.eval.dtw import dtw_score
 from modaltwin.eval.mmd import mmd_score
 from modaltwin.utils import load_config, set_seed
+
+
+def _load_ptbxl(cfg, seed):
+    from modaltwin.data.ptbxl import make_ptbxl
+    return make_ptbxl(cfg, seed=seed)
+
+
+def _load_symile(cfg, seed):
+    from modaltwin.data.symile import make_symile
+    return make_symile(cfg, seed=seed)
+
+
+LOADERS = {
+    "synthetic": lambda cfg, seed: make_synthetic(cfg, seed=seed),
+    "ptbxl":     _load_ptbxl,
+    "symile":    _load_symile,
+}
 
 
 # ─────────────────────────────────────────── Minimal single-modality VAE
@@ -165,6 +183,32 @@ class IndependentBaseline(nn.Module):
 
         return _FakeEncoders(self.vaes)
 
+    def encode(self, batch: dict, encode_mask: dict) -> tuple:
+        """Return the active modality's VAE posterior.
+
+        Each independent VAE has its own separate latent space.  Cross-modal
+        cosine similarities (E1-real) will be ≈0 because z_ehr and z_ecg come
+        from different randomly-initialised spaces — not a shared patient latent.
+        """
+        B, device = batch["ehr"].shape[0], batch["ehr"].device
+        for m in MODALITIES:
+            flags = encode_mask[m]
+            if isinstance(flags, torch.Tensor) and flags.any():
+                mu, lv = self.vaes[m].encode(batch[m].to(device))
+                return mu, lv
+        return (torch.zeros(B, self.z_dim, device=device),
+                torch.zeros(B, self.z_dim, device=device))
+
+    @torch.no_grad()
+    def impute(self, batch: dict) -> dict:
+        """Self-reconstruction only — no cross-modal imputation without shared z."""
+        out = {}
+        for m in MODALITIES:
+            x = batch[m]
+            mu, _ = self.vaes[m].encode(x)
+            out[m] = self.vaes[m].decode(mu, self.shapes[m])
+        return out
+
     def eval(self):
         super().eval()
         for v in self.vaes.values():
@@ -185,11 +229,12 @@ def main():
     device = cfg.get("device", "cpu")
 
     source = cfg["data"]["source"]
-    if source != "synthetic":
-        print(f"[baseline] only 'synthetic' source is supported for now (got '{source}')")
-        sys.exit(1)
+    if source not in LOADERS:
+        raise NotImplementedError(
+            f"data.source='{source}' not supported. Available: {list(LOADERS.keys())}"
+        )
 
-    train_ds, val_ds = make_synthetic(cfg["data"])
+    train_ds, val_ds = LOADERS[source](cfg["data"], cfg["seed"])
     loader = DataLoader(train_ds, batch_size=cfg["train"]["batch_size"],
                         shuffle=True, collate_fn=collate)
 
@@ -226,10 +271,11 @@ def main():
 
     n_eval = args.n or cfg["eval"].get("n_generate", 1000)
     print(f"\n── Evaluating baseline (n={n_eval}) ──")
-    cons = cross_modal_consistency(baseline, n=n_eval, device=device)
-    print(f"  consistency | coherent {cons['coherent']:.4f} | "
+    # Use real-data single-modal metric; gap ≈ 0 expected (no shared latent)
+    cons = cross_modal_consistency_real(baseline, val_ds, n=500, device=device)
+    print(f"  consistency_real | coherent {cons['coherent']:.4f} | "
           f"shuffled {cons['shuffled']:.4f} | gap {cons['gap']:.4f}")
-    print("  (gap ≈ 0 is expected — no shared latent means no coherence)")
+    print("  (gap ≈ 0 expected — independent z spaces share no patient information)")
 
     print("\n── TSTR downstream utility (EHR feature) ──")
     tstr_ehr = tstr_score(baseline, train_ds, val_ds, feature="ehr", device=device)
@@ -251,7 +297,7 @@ def main():
     out_dir = f"results/baseline_{ts}"
     os.makedirs(out_dir, exist_ok=True)
     import json
-    metrics = {"consistency": cons, "tstr_ehr": tstr_ehr, "dtw": dtw, "mmd": mmd}
+    metrics = {"consistency_real": cons, "tstr_ehr": tstr_ehr, "dtw": dtw, "mmd": mmd}
     with open(f"{out_dir}/metrics.json", "w") as f:
         json.dump(metrics, f, indent=2)
     print(f"\n  metrics saved -> {out_dir}/metrics.json")

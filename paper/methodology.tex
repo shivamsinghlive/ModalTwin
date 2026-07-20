@@ -45,8 +45,21 @@ decoded from a single $\mathbf{z}$ a \textbf{digital twin}.
 
 ModalTwin is a \textbf{Product-of-Experts Variational Autoencoder}
 (PoE-VAE)~\cite{wu2018multimodal} with modality-specific inductive biases
-for tabular, temporal, and imaging data.  Figure~\ref{fig:arch} shows the
-overall structure.
+for tabular, temporal, and imaging data.
+Figure~\ref{fig:arch} shows the overall architecture.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\columnwidth]{figures/arch.pdf}
+  \caption{ModalTwin architecture. Three modality-specific encoders produce
+    diagonal-Gaussian expert distributions fused via Product-of-Experts into
+    a shared patient latent~$\mathbf{z}$. All decoders read the same~$\mathbf{z}$,
+    guaranteeing cross-modal coherence. An InfoNCE consistency loss
+    $\mathcal{L}_{\text{consist}}$ aligns per-modality posterior means
+    \emph{before} fusion. Modality dropout ($p=0.4$) enables inference
+    from any available subset at test time.}
+  \label{fig:arch}
+\end{figure}
 
 \subsubsection{Modality Encoders}
 Each encoder $q_{\phi_m}(\mathbf{z} \mid x_m)$ maps its modality to a diagonal
@@ -219,12 +232,12 @@ The KL term regularises the joint PoE posterior toward the prior:
     \right),
   \label{eq:kl}
 \end{equation}
-where the \emph{free-bits} threshold $\delta {=} 0.5$ nats reserves capacity
+where the \emph{free-bits} threshold $\delta {=} 0.1$ nats reserves capacity
 for each latent dimension before applying any penalty, preventing posterior
 collapse~\cite{kingma2016improving}.
 
 $\beta$-VAE annealing~\cite{higgins2017beta} linearly ramps $\beta$ from 0 to
-its final value $\beta_{\max}{=}1.0$ over the first $E_{\text{ann}}{=}5$ epochs:
+its final value $\beta_{\max}{=}0.5$ over the first $E_{\text{ann}}{=}10$ epochs:
 \begin{equation}
   \beta(t) = \min\!\left(\frac{t}{E_{\text{ann}}},\; 1\right) \cdot \beta_{\max}.
   \label{eq:beta}
@@ -322,20 +335,23 @@ so cross-modal coherence is architecturally guaranteed.
 We evaluate along five complementary axes.
 
 \paragraph{E1 — Cross-modal consistency gap.}
-Generate $N{=}1000$ twins (Mode~A).  Re-encode each generated modality
-independently via its single-modality encoder to obtain posterior means
-$\{\hat{\boldsymbol{\mu}}_m\}$.  Compute mean pairwise cosine similarity
-across the three modality pairs:
+For $N{=}500$ real validation patients, encode each modality independently
+via \emph{single-modal PoE} — only that modality feeds the product-of-experts
+fusion, with all others masked out.  This yields three per-patient latent means
+$\tilde{\boldsymbol{\mu}}_m^{(i)}$, one per modality, each $\ell_2$-normalised.
+Compute mean pairwise cosine similarity across the three modality pairs:
 \begin{equation}
   \text{Coherent} = \frac{1}{|\mathcal{P}|}
     \sum_{(m_1,m_2) \in \mathcal{P}}
     \frac{1}{N} \sum_i
-    \frac{\hat{\boldsymbol{\mu}}_{m_1}^{(i)\top} \hat{\boldsymbol{\mu}}_{m_2}^{(i)}}
-         {\|\hat{\boldsymbol{\mu}}_{m_1}^{(i)}\|\,\|\hat{\boldsymbol{\mu}}_{m_2}^{(i)}\|}.
+    \tilde{\boldsymbol{\mu}}_{m_1}^{(i)\top} \tilde{\boldsymbol{\mu}}_{m_2}^{(i)}.
 \end{equation}
-Shuffle twins across modalities and compute the same metric for a
-cross-patient (incoherent) baseline $\text{Shuffled}$.
-The \textbf{gap} = Coherent $-$ Shuffled is the primary coherence score.
+Randomly shuffle patients across modalities and recompute the same metric
+($\text{Shuffled}$) as a within-modality-only baseline.
+The \textbf{gap} $=$ Coherent $-$ Shuffled $> 0$ indicates the shared latent
+aligns heterogeneous modalities in a common patient representation space.
+Unlike a generate-and-reencode approach, this evaluation is independent of
+decoder quality and directly measures encoder-space alignment on real data.
 
 \paragraph{E2 — Train-on-Synthetic Test-on-Real (TSTR) AUC.}
 Train a logistic regression classifier on flat EHR features from $N$ synthetic
@@ -385,8 +401,8 @@ EHR dim                   & 100  & Optimiser           & Adam \\
 ECG channels / length     & 12 / 500 & Learning rate   & $5{\times}10^{-4}$ \\
 CXR channels / size       & 3 / 64 & LR schedule       & Cosine \\
 ResNet-18 FC dim          & 512  & Gradient clip       & 1.0 \\
-$\beta_{\max}$            & 1.0  & $E_{\text{ann}}$   & 5 epochs \\
-Free-bits $\delta$        & 0.5  & $\lambda$ (consist) & 0.1 \\
+$\beta_{\max}$            & 0.5  & $E_{\text{ann}}$   & 10 epochs \\
+Free-bits $\delta$        & 0.1  & $\lambda$ (consist) & 0.3 \\
 $p_{\text{drop}}$         & 0.4  & $\gamma$ (label)    & 1.0 \\
 Temperature $\tau$        & 0.07 & Recon weights $w_m$ & 1.0 (all) \\
 \bottomrule

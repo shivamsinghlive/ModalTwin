@@ -285,7 +285,7 @@ Trainer.fit():
   for epoch in 1..epochs:
     β = _get_beta(epoch)                    # linear anneal
     train_epoch: batch → drop_mask → forward → elbo_loss(β) → backward → clip(1.0) → step
-    val_epoch:   batch → forward (no dropout) → elbo_loss(kl_weight)
+    val_epoch:   batch → forward (no dropout) → elbo_loss(β)   # same β as train
     scheduler.step()
     reporter.log_epoch(epoch, train_comps, val_comps)
 
@@ -341,17 +341,25 @@ Allows passing any `encode_mask` (can differ from `batch["mask"]`). Used by the 
 
 ### 9.1 Cross-Modal Consistency Detail
 
+**Primary metric: `cross_modal_consistency_real` (E1-real)**
+
 ```
-1. z ~ N(0,I) x N                       # sample N patients from prior
-2. (X̂_ehr, X̂_ts, X̂_img) = decode(z)    # generate all modalities
-3. For each modality m:
-     (mu_m, _) = Enc_m(X̂_m)            # re-encode each modality ALONE
-4. coherent = mean cosine_sim over all pairs (mu_ehr, mu_ts), (mu_ehr, mu_img), (mu_ts, mu_img)
-5. shuffled = same but modalities randomly re-paired (breaks patient identity)
-6. gap = coherent - shuffled             # positive gap = coherent twins
+1. Sample N=500 real validation patients
+2. For each modality m:
+     single_mask = {m: True, others: False}
+     (mu_m, _) = model.encode(batch, single_mask)   # single-modal PoE
+     mu_m = L2_normalise(mu_m)
+3. coherent = mean cosine_sim over all pairs (mu_ehr, mu_ts), (mu_ehr, mu_img), (mu_ts, mu_img)
+               for the SAME patient
+4. shuffled = same but patients randomly re-paired across modalities
+5. gap = coherent - shuffled             # positive gap = coherent shared latent
 ```
 
-The shuffled control removes the absolute magnitude effect — cosine similarity can be negative in high-dimensional space, so the gap (not the absolute value) is what matters.
+This is **decoder-quality independent** — it measures encoder-space alignment on real data.
+
+**Secondary metric: `cross_modal_consistency` (E1-gen)** — generates twins from prior, re-encodes each modality separately. Confounded by decoder quality (64×64 CXR decoder gives near-zero gap always). Use only as a sanity check that generation is working.
+
+The shuffled control removes absolute magnitude effects — cosine similarity can be negative in high-dimensional space, so the gap (not the absolute value) is what matters.
 
 ### 9.2 TSTR Detail
 
