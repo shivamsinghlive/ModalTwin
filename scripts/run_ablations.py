@@ -207,10 +207,17 @@ def main():
     ap = argparse.ArgumentParser(description="ModalTwin ablation study runner")
     ap.add_argument("--config", default="configs/default.yaml",
                     help="Path to base config YAML")
+    ap.add_argument("--epochs", type=int, default=None,
+                    help="Override train.epochs (e.g. 15 for faster ablations)")
+    ap.add_argument("--skip-full", action="store_true",
+                    help="Skip the Full ModalTwin config (use existing checkpoint results)")
     args = ap.parse_args()
 
     config_path = args.config
     base_cfg = load_config(config_path)
+    if args.epochs is not None:
+        base_cfg["train"]["epochs"] = args.epochs
+        print(f"Overriding epochs -> {args.epochs}")
 
     # ── Define ablations ────────────────────────────────────────────────────
     ablations = [
@@ -218,6 +225,7 @@ def main():
             "name":     "Full ModalTwin",
             "overrides": {},          # no changes
             "baseline": False,
+            "skip":     args.skip_full,
         },
         {
             "name":     "No L_consistency",
@@ -233,6 +241,7 @@ def main():
             "name":     "No shared z (independent)",
             "overrides": {},
             "baseline": True,
+            "skip":     False,
         },
     ]
 
@@ -243,6 +252,15 @@ def main():
         print(f"\n{'='*60}")
         print(f" Running: {name}")
         print(f"{'='*60}")
+
+        if abl.get("skip"):
+            print("  [SKIPPED] using existing results")
+            rows.append({"name": name, "metrics": {
+                "consistency_gap": float("nan"),
+                "tstr_auc":        float("nan"),
+                "trtr_tstr_gap":   float("nan"),
+            }})
+            continue
 
         try:
             if abl["baseline"]:
