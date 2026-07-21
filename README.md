@@ -65,12 +65,19 @@ python scripts/eval_checkpoint.py --config configs/symile.yaml \
 ### 5. Run ablation study (4 configurations)
 
 ```bash
-python scripts/run_ablations.py --config configs/symile.yaml
+python scripts/run_ablations.py --config configs/symile.yaml --epochs 15
+```
+
+### 6. Generate paper figures
+
+```bash
+OMP_NUM_THREADS=1 python scripts/make_paper_figures.py \
+    --config configs/symile.yaml --ckpt checkpoints/modaltwin_symile.pt
 ```
 
 ---
 
-## Verified results — Symile-MIMIC (25 epochs, CPU)
+## Verified results — Symile-MIMIC (20 epochs, MPS)
 
 | Metric | ModalTwin | Meaning |
 |--------|-----------|---------|
@@ -80,6 +87,17 @@ python scripts/run_ablations.py --config configs/symile.yaml
 | Privacy AUROC (↓) | **0.492** | < 0.55 = no memorisation ✅ |
 
 **E1-real** encodes each modality independently via single-modal PoE on real patients and measures mean pairwise cosine similarity (coherent vs. shuffled). This metric is decoder-quality independent.
+
+### Ablation results (15 epochs, MPS)
+
+| Config | E1 Gap | TSTR AUC |
+|--------|--------|----------|
+| **Full ModalTwin** | **0.078** | --- |
+| No L_consistency | 0.006 (-92%) | --- |
+| No modality dropout | 0.005 (-94%) | 0.634 |
+| 3x IndepVAE | 0.005 (-94%) | --- |
+
+Full ModalTwin achieves **13.6x** higher consistency gap than any ablated variant.
 
 ---
 
@@ -159,6 +177,7 @@ scripts/
   run_seeds.py       multi-seed runner → mean ± std
   eval_checkpoint.py evaluate a saved checkpoint without retraining
   make_figure.py     generate architecture diagram for paper
+  make_paper_figures.py  consistency bar chart + t-SNE + training curves
 
 paper/
   main.tex           AAAI-format paper draft

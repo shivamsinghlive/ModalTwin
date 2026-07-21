@@ -361,6 +361,8 @@ This is **decoder-quality independent** — it measures encoder-space alignment 
 
 The shuffled control removes absolute magnitude effects — cosine similarity can be negative in high-dimensional space, so the gap (not the absolute value) is what matters.
 
+**MPS/device handling:** Both `consistency.py` and `tstr.py` process eval data in batches of 128-256 to avoid MPS OOM on Apple Silicon. All tensors are moved to CPU before `.numpy()` conversion. The `train_baseline.py` `impute()` method explicitly moves input tensors to the model device before encoding.
+
 ### 9.2 TSTR Detail
 
 ```

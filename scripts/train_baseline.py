@@ -202,9 +202,10 @@ class IndependentBaseline(nn.Module):
     @torch.no_grad()
     def impute(self, batch: dict) -> dict:
         """Self-reconstruction only — no cross-modal imputation without shared z."""
+        device = next(self.parameters()).device
         out = {}
         for m in MODALITIES:
-            x = batch[m]
+            x = batch[m].to(device)
             mu, _ = self.vaes[m].encode(x)
             out[m] = self.vaes[m].decode(mu, self.shapes[m])
         return out

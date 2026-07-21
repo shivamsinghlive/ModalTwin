@@ -57,6 +57,9 @@ def cross_modal_consistency(model, n: int = 1000, device="cpu") -> dict:
     return {"coherent": coherent, "shuffled": shuffled, "gap": coherent - shuffled}
 
 
+EVAL_BATCH = 128
+
+
 @torch.no_grad()
 def cross_modal_consistency_real(model, dataset, n: int = 500, device: str = "cpu") -> dict:
     """Single-modal real-data consistency (E1-real).  Primary paper metric.
@@ -81,24 +84,32 @@ def cross_modal_consistency_real(model, dataset, n: int = 500, device: str = "cp
     def _to_dev(v):
         return v.to(device) if isinstance(v, torch.Tensor) else v
 
-    batch_dev = {
-        k: ({mm: _to_dev(vv) for mm, vv in v.items()} if k == "mask" else _to_dev(v))
-        for k, v in batch.items()
-    }
+    # Encode in batches to avoid MPS OOM
+    mus = {m: [] for m in MODALITIES}
+    for start in range(0, B, EVAL_BATCH):
+        end = min(start + EVAL_BATCH, B)
+        mini = {}
+        for k, v in batch.items():
+            if k == "mask":
+                mini["mask"] = {mm: _to_dev(vv[start:end]) for mm, vv in v.items()}
+            elif isinstance(v, torch.Tensor):
+                mini[k] = _to_dev(v[start:end])
+            else:
+                mini[k] = v
+        bs = end - start
+        for m in MODALITIES:
+            single_mask = {
+                mm: (mini["mask"][mm] if mm == m
+                     else torch.zeros(bs, dtype=torch.bool, device=device))
+                for mm in MODALITIES
+            }
+            mu, _ = model.encode(mini, single_mask)
+            mus[m].append(F.normalize(mu, dim=-1).cpu())
 
-    mus = {}
-    for m in MODALITIES:
-        # Single-modal PoE: only modality m feeds into the product-of-experts.
-        single_mask = {
-            mm: (batch_dev["mask"][mm] if mm == m
-                 else torch.zeros(B, dtype=torch.bool, device=device))
-            for mm in MODALITIES
-        }
-        mu, _ = model.encode(batch_dev, single_mask)
-        mus[m] = F.normalize(mu, dim=-1)
+    mus = {m: torch.cat(parts, dim=0) for m, parts in mus.items()}
 
     coherent = _mean_pairwise_cosine(mus)
-    perm = {m: v[torch.randperm(B, device=device)] for m, v in mus.items()}
+    perm = {m: v[torch.randperm(B)] for m, v in mus.items()}
     shuffled = _mean_pairwise_cosine(perm)
 
     return {

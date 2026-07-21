@@ -9,7 +9,7 @@
 # For a GPU run set img_resize: 128 and ts_subsample: 5 (ts_len=1000).
 
 seed: 0
-device: cpu
+device: mps
 
 data:
   source: symile

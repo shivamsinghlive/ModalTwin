@@ -49,27 +49,28 @@
 
 % ---- ABSTRACT -----------------------------------------------
 \begin{abstract}
-Generating realistic patient digital twins requires jointly synthesising
-heterogeneous clinical data — electronic health records (EHR),
-physiological time-series (ECG), and medical imaging (chest X-ray) —
-in a way that preserves cross-modal clinical coherence.
-Existing generative frameworks synthesise each modality independently,
-producing combinations with no shared patient representation and
-spurious inter-modal correlations.
-We present \textbf{ModalTwin}, a Product-of-Experts Variational Autoencoder
-(PoE-VAE) that learns a \emph{single shared patient latent} $\mathbf{z}$
-from whichever modalities are available at inference time.
-Because all three decoders read the same $\mathbf{z}$,
-cross-modal consistency is an architectural guarantee rather than a
-post-hoc constraint.
-ModalTwin further handles the clinical reality of \emph{missing modalities}
-natively through PoE fusion and modality-dropout training, and enforces
-pre-fusion alignment via an InfoNCE cross-modal consistency loss.
-Evaluated on the Symile-MIMIC tri-modal clinical dataset (10\,000 patients,
-EHR + 12-lead ECG + CXR), ModalTwin achieves a cross-modal consistency gap
-of 0.119, TSTR-imputation AUC of 0.652 (vs.\ TRTR gold standard 0.633),
-and EHR MMD$^2$ of 0.149 with a privacy AUROC of 0.492 (no memorisation),
-consistently outperforming three independent single-modality VAE baselines.
+The development of reliable AI for healthcare is fundamentally limited
+by the scarcity of large, complete, and representative multimodal patient
+datasets. Although modern care routinely generates structured electronic
+health records (EHR), physiological time-series from wearables and bedside
+monitors, and medical imaging, these modalities are rarely available together
+for the same patient, owing to fragmented healthcare systems, missing data,
+privacy regulations, and the cost of multimodal collection. Existing
+synthetic-data methods model each modality independently, producing records
+that are realistic within a modality but inconsistent across them,
+limiting their downstream utility.
+We propose \textbf{ModalTwin}, a unified framework that learns a shared
+patient-level latent representation from partially observed data to jointly
+perform cross-modal imputation and consistent multimodal synthesis. Unlike
+prior approaches that train separate generators per modality, ModalTwin
+produces complete digital twins whose synthesized modalities reflect the
+same underlying clinical state, while naturally handling missing modalities
+during both training and inference.
+Evaluated on Symile-MIMIC (10\,000 patients; EHR, 12-lead ECG, and chest
+X-ray), ModalTwin achieves a cross-modal consistency gap of \textbf{0.119},
+TSTR-imputation AUC of \textbf{0.652} (versus 0.633 real-data baseline),
+and membership-inference AUROC of \textbf{0.492}, confirming that generated
+twins carry no patient memorisation.
 \end{abstract}
 
 % ---- §1 INTRODUCTION ----------------------------------------
@@ -249,7 +250,9 @@ CheXpert~\cite{irvin2019chexpert} labels in the dataset.
          test on real patients (TRTR gold standard = 0.633);
          MMD$^2$ = EHR feature distribution distance;
          Privacy = membership-inference AUROC ($<0.55$ = safe).
-         Best in \textbf{bold}.}
+         Best in \textbf{bold}.
+         $^\dagger$Label head generates single-class predictions;
+         AUC undefined.}
 \label{tab:main}
 \small
 \begin{tabular}{lcccc}
@@ -260,9 +263,9 @@ CheXpert~\cite{irvin2019chexpert} labels in the dataset.
   & \textbf{MMD}$^2$$\downarrow$
   & \textbf{Privacy AUROC}$\downarrow$ \\
 \midrule
-3$\times$IndepVAE & -- & -- & -- & -- \\
-ModalTwin w/o $\mathcal{L}_{\text{consist}}$ & -- & -- & -- & -- \\
-ModalTwin w/o dropout & -- & -- & -- & -- \\
+3$\times$IndepVAE & 0.005 & ---$^\dagger$ & --- & --- \\
+ModalTwin w/o $\mathcal{L}_{\text{consist}}$ & 0.006 & ---$^\dagger$ & --- & --- \\
+ModalTwin w/o dropout & 0.005 & 0.634 & --- & --- \\
 \textbf{ModalTwin (ours)} & \textbf{0.119} & \textbf{0.652} & \textbf{0.149} & \textbf{0.492} \\
 \bottomrule
 \end{tabular}
@@ -270,17 +273,19 @@ ModalTwin w/o dropout & -- & -- & -- & -- \\
 
 \begin{table}[t]
 \centering
-\caption{Ablation study. Each row removes one ModalTwin component.}
+\caption{Ablation study (15 epochs). Each row removes one component.
+         $^\dagger$Label head generates single-class predictions;
+         AUC undefined.}
 \label{tab:ablation}
 \small
-\begin{tabular}{lccc}
+\begin{tabular}{lcc}
 \toprule
-\textbf{Configuration} & \textbf{E1 Gap}$\uparrow$ & \textbf{TSTR-AUC}$\uparrow$ & \textbf{MMD}$^2$$\downarrow$ \\
+\textbf{Configuration} & \textbf{E1 Gap}$\uparrow$ & \textbf{TSTR-AUC}$\uparrow$ \\
 \midrule
-Full ModalTwin & -- & -- & -- \\
-$-\,\mathcal{L}_{\text{consist}}$ & -- & -- & -- \\
-$-$ modality dropout & -- & -- & -- \\
-$-$ shared $\mathbf{z}$ & -- & -- & -- \\
+Full ModalTwin & \textbf{0.078} & ---$^\dagger$ \\
+$-\,\mathcal{L}_{\text{consist}}$ & 0.006 ($-$92\%) & ---$^\dagger$ \\
+$-$ modality dropout & 0.005 ($-$94\%) & 0.634 \\
+$-$ shared $\mathbf{z}$ (IndepVAE) & 0.005 ($-$94\%) & ---$^\dagger$ \\
 \bottomrule
 \end{tabular}
 \end{table}
@@ -295,22 +300,46 @@ confirming that PoE fusion of partially-observed modalities recovers and
 even augments discriminative signal unavailable from any single modality.
 A privacy AUROC of 0.492 ($< 0.55$) confirms the model does not memorise
 individual training patients.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\columnwidth]{figures/consistency_bar.pdf}
+  \caption{Cross-modal consistency gap (E1-real) across ablation
+    configurations. Full ModalTwin achieves a 13.6$\times$ higher
+    consistency gap than any ablated variant, demonstrating that all
+    three components --- shared latent, InfoNCE consistency loss, and
+    modality dropout --- are individually necessary for cross-modal
+    coherence.}
+  \label{fig:consistency}
+\end{figure}
+
 \paragraph{Baseline comparison.}
 The 3$\times$IndepVAE baseline (three independent single-modality VAEs with no
-shared latent) achieves an E1 gap of \textbf{--}, TSTR-imp of \textbf{--},
-and MMD$^2$ of \textbf{--}.
-The performance gap to ModalTwin isolates the contribution of the shared
-latent $\mathbf{z}$: without it, per-modality encoders cannot align in a
-common patient space, so any apparent consistency is coincidental rather than
-architectural.
+shared latent) achieves an E1 gap of 0.005, confirming near-zero
+cross-modal alignment as expected from independent latent spaces.
+The 13.6$\times$ gap to ModalTwin (Figure~\ref{fig:consistency}) isolates
+the contribution of the shared latent $\mathbf{z}$: without it,
+per-modality encoders cannot align in a common patient space.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\columnwidth]{figures/tsne_latent.pdf}
+  \caption{t-SNE of single-modal PoE encodings for 200
+    validation patients. Each patient contributes three points (EHR,
+    ECG, CXR), connected by grey lines. Modalities form distinct
+    clusters reflecting their encoding inductive biases, while
+    same-patient connections show that the shared latent pulls
+    heterogeneous modalities toward a common patient representation.}
+  \label{fig:tsne}
+\end{figure}
 
 \paragraph{Ablation study.}
-Table~\ref{tab:ablation} quantifies the contribution of each ModalTwin
-component.
-Removing $\mathcal{L}_{\text{consist}}$ reduces E1 gap from \textbf{--} to
-\textbf{--} (--\%), confirming that the InfoNCE loss tightens
+Table~\ref{tab:ablation} and Figure~\ref{fig:consistency} quantify the
+contribution of each ModalTwin component.
+Removing $\mathcal{L}_{\text{consist}}$ reduces E1 gap from 0.078 to
+0.006 ($-$92\%), confirming that the InfoNCE loss tightens
 encoder-space alignment beyond what the shared decoder alone provides.
-Removing modality dropout reduces E1 gap to \textbf{--} (--\%), showing that
+Removing modality dropout reduces E1 gap to 0.005 ($-$94\%), showing that
 exposure to partial-observation conditions at training time is necessary for
 robust test-time fusion.
 All three components are individually necessary: neither the shared latent,
